@@ -19,15 +19,15 @@
 
 Erstelle in Proxmox einen Debian-12- oder Ubuntu-24.04-LXC (empfohlen: mind. 2–4 CPU-Kerne, 2 GB RAM).
 
-### Schritt A: Video-Ordner in den LXC mounten (auf dem Proxmox-Host)
+### Schritt A: Container konfigurieren & Video-Ordner mounten (auf dem Proxmox-Host)
 
-Falls deine Videos auf dem Proxmox-Host oder einem gemounteten NAS liegen (z. B. `/mnt/pve/media`), binde sie in der LXC-Konfiguration ein (`/etc/pve/lxc/<CTID>.conf`):
+Ersetze `<ID>` durch deine Proxmox LXC-ID (und passe ggf. den Pfad zu deinem Media-Ordner an):
 
-```ini
-mp0: /mnt/pve/media,mp=/media
+```bash
+pct set <ID> -features nesting=1,keyctl=1
+pct set <ID> -mp0 /mnt/pve/tank-nfs/data/media,mp=/media
+pct reboot <ID>
 ```
-
-Container danach neu starten (`pct reboot <CTID>`).
 
 ### Schritt B: Repo klonen & installieren (im LXC Container)
 
@@ -46,7 +46,9 @@ Anschließend im Browser öffnen:
 http://<LXC-IP>:8080
 ```
 
-### Updates im LXC einspielen
+### Updates einspielen
+
+Updates lassen sich direkt in der Web-Oberfläche über **⬆ Update** (bzw. **⚙ Server → Software-Update**) per 1 Klick installieren — oder manuell im LXC:
 
 ```bash
 cd /opt/webbrake
@@ -80,11 +82,20 @@ Alle Einstellungen können entweder in `.env` oder direkt in der Web-Oberfläche
 
 ### Optional: Intel QuickSync / AMD VAAPI GPU-Passthrough in Proxmox LXC
 
-In `/etc/pve/lxc/<CTID>.conf` auf dem Proxmox-Host ergänzen:
+1. Auf dem **Proxmox-Host** prüfen, wie das Gerät heißt (`ls -la /dev/dri`, meist `renderD128` und `card0` oder `card1`), und in `/etc/pve/lxc/<ID>.conf` (oder über Proxmox Web-UI → Ressourcen → Geräte-Passthrough) eintragen:
 
 ```ini
-dev0: /dev/dri/card0,gid=44
-dev1: /dev/dri/renderD128,gid=104
+dev0: /dev/dri/renderD128,mode=0666
+dev1: /dev/dri/card0,mode=0666
 ```
 
-Danach kannst du in der Web-Oberfläche bei **Video-Encoder** direkt `Intel QuickSync` oder `VAAPI` auswählen.
+Container neu starten (`pct reboot <ID>`).
+
+2. Im **Proxmox LXC** die Intel-Treiber installieren und testen:
+
+```bash
+cd /opt/webbrake
+bash setup-intel-gpu.sh
+```
+
+Danach in der Web-Oberfläche unter **Video-Encoder** einfach `H.265 (VAAPI)` / `H.264 (VAAPI)` oder `Intel QuickSync` auswählen.
