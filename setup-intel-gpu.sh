@@ -36,9 +36,26 @@ fi
 apt-get install -y --no-install-recommends i965-va-driver 2>/dev/null || true
 apt-get install -y --no-install-recommends libvpl2 2>/dev/null || apt-get install -y --no-install-recommends libmfx1 2>/dev/null || true
 
-echo "==> [3/3] Prüfe Intel Hardware-Encoding mit vainfo..."
+echo "==> [3/3] Prüfe Intel Hardware-Encoding mit vainfo & FFmpeg..."
 if command -v vainfo >/dev/null 2>&1; then
   vainfo --display drm --device /dev/dri/renderD128 2>&1 | grep -E "Driver version|VAProfile(H264|HEVC|AV1).*EncSlice" || true
+fi
+
+if command -v ffmpeg >/dev/null 2>&1; then
+  echo ""
+  echo "Teste echtes Intel Hardware-Encoding (VAAPI)..."
+  if ffmpeg -hide_banner -v error -vaapi_device /dev/dri/renderD128 \
+      -f lavfi -i testsrc=duration=0.2:size=640x360:rate=24 \
+      -vf "format=nv12,hwupload" -c:v hevc_vaapi -rc_mode CQP -qp 24 -f null - 2>&1; then
+    echo "✓ Intel H.265/HEVC Hardware-Encoding (VAAPI) funktioniert!"
+  else
+    echo "⚠ H.265 VAAPI Test fehlgeschlagen (prüfe Treiber / non-free)."
+  fi
+  if ffmpeg -hide_banner -v error -vaapi_device /dev/dri/renderD128 \
+      -f lavfi -i testsrc=duration=0.2:size=640x360:rate=24 \
+      -vf "format=nv12,hwupload" -c:v h264_vaapi -rc_mode CQP -qp 22 -f null - 2>&1; then
+    echo "✓ Intel H.264 Hardware-Encoding (VAAPI) funktioniert!"
+  fi
 fi
 
 if systemctl is-active --quiet webbrake 2>/dev/null; then
@@ -47,6 +64,6 @@ if systemctl is-active --quiet webbrake 2>/dev/null; then
 fi
 
 echo ""
-echo "Fertig! Tipp für WebBrake auf Linux/Proxmox:"
-echo "  Nutze 'H.265 (VAAPI)' oder 'H.264 (VAAPI)' (oder 'Intel QSV') — beide nutzen"
-echo "  auf deinem Intel Mini-PC exakt denselben QuickSync-Hardware-Chip!"
+echo "Fertig! In WebBrake kannst du jetzt direkt das Profil"
+echo "  '⚡ Jellyfin Intel GPU — H.265 VAAPI MKV (Schnell)'"
+echo "oder H.265 (VAAPI) / H.265 (Intel QSV) auswählen."

@@ -90,6 +90,30 @@ QUICK_PROFILES: list[dict[str, Any]] = [
         },
     },
     {
+        "id": "jellyfin_intel_gpu_h265",
+        "name": "⚡ Jellyfin Intel GPU — H.265 VAAPI MKV (Schnell)",
+        "description": "Nutzt Intel QuickSync/VAAPI Hardware-Encoding (UHD 630 / N100 etc.) und behält alle Tonspuren, Untertitel, Kapitel & Metadaten",
+        "options": {
+            "use_handbrake_preset": False,
+            "container": "mkv",
+            "web_optimized": False,
+            "video_encoder": "vaapi_h265",
+            "quality_mode": "rf",
+            "rf": 24,
+            "encoder_preset": "medium",
+            "max_resolution": "original",
+            "framerate": "same",
+            "framerate_mode": "pfr",
+            "audio_mode": "copy",
+            "all_audio_tracks": True,
+            "subtitle_mode": "all",
+            "include_chapters": True,
+            "keep_metadata": True,
+            "preserve_timestamps": True,
+            "skip_if_larger": True,
+        },
+    },
+    {
         "id": "jellyfin_direct_play_h264",
         "name": "🎬 Jellyfin Direct Play — H.264 MKV (Alle Geräte)",
         "description": "Läuft ohne Transcoding auf jedem TV/Browser/Handy; behält alle Tonspuren (AAC 192k), alle Untertitel, Kapitel & Metadaten",
@@ -254,6 +278,60 @@ def find_handbrake_cli() -> str | None:
 
 _HB_ENCODERS_CACHE: set[str] | None = None
 _FF_ENCODERS_CACHE: set[str] | None = None
+_QSV_RUNTIME_CACHE: bool | None = None
+
+
+def is_qsv_runtime_working() -> bool:
+    """Test whether FFmpeg can actually initialize an Intel MFX/QSV session on Linux.
+
+    Many Debian/Ubuntu LXC setups have working VAAPI on /dev/dri/renderD128 but lack
+    the proprietary libmfx/libvpl QSV runtime (causing 'Error creating a MFX session: -9').
+    """
+    global _QSV_RUNTIME_CACHE
+    if _QSV_RUNTIME_CACHE is not None:
+        return _QSV_RUNTIME_CACHE
+
+    if platform.system() != "Linux":
+        _QSV_RUNTIME_CACHE = True
+        return True
+
+    ff_bin = find_ffmpeg()
+    dri_dev = "/dev/dri/renderD128" if os.path.exists("/dev/dri/renderD128") else "/dev/dri/card0"
+    if not ff_bin or not os.path.exists(dri_dev):
+        _QSV_RUNTIME_CACHE = False
+        return False
+
+    try:
+        proc = subprocess.run(
+            [
+                ff_bin,
+                "-hide_banner",
+                "-v",
+                "error",
+                "-init_hw_device",
+                f"vaapi=va:{dri_dev}",
+                "-init_hw_device",
+                "qsv=qs@va",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=c=black:s=64x64:d=0.05",
+                "-frames:v",
+                "1",
+                "-f",
+                "null",
+                "-",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=6,
+            check=False,
+        )
+        _QSV_RUNTIME_CACHE = proc.returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        _QSV_RUNTIME_CACHE = False
+
+    return _QSV_RUNTIME_CACHE
 
 GPU_ENCODER_IDS: tuple[str, ...] = (
     "qsv_h264",
@@ -834,6 +912,12 @@ def build_ffmpeg_command(
     ]
 
     encoder = options.video_encoder
+    # On Linux, if user picked Intel QSV (qsv_*) but the proprietary MFX session fails
+    # (Error creating a MFX session: -9), transparently fall back to VAAPI on the exact
+    # same Intel QuickSync GPU hardware (/dev/dri/renderD128).
+    if encoder.startswith("qsv_") and platform.system() == "Linux" and not is_qsv_runtime_working():
+        encoder = "vaapi_" + encoder[4:]
+
     use_vaapi = encoder.startswith("vaapi_")
     use_qsv = encoder.startswith("qsv_")
     dri_dev = "/dev/dri/renderD128" if os.path.exists("/dev/dri/renderD128") else "/dev/dri/card0"
@@ -938,7 +1022,7 @@ def build_ffmpeg_command(
         elif vcodec.endswith("_qsv"):
             cmd.extend(["-global_quality", rf_int])
         elif vcodec.endswith("_vaapi"):
-            cmd.extend(["-qp", rf_int])
+            cmd.extend(["-rc_mode", "CQP", "-qp", rf_int])
 
     # Speed preset, tune, profile, level
     if vcodec in ("libx264", "libx265"):

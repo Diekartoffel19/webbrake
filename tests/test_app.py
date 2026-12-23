@@ -244,6 +244,8 @@ class TestHandBrakeAndParsers(unittest.TestCase):
         vaapi_cmd = build_ffmpeg_command(Path("/media/in.mkv"), Path("/media/out.mkv"), vaapi_opts, "ffmpeg")
         self.assertIn("-vaapi_device", vaapi_cmd)
         self.assertIn("hevc_vaapi", vaapi_cmd)
+        self.assertIn("-rc_mode", vaapi_cmd)
+        self.assertIn("CQP", vaapi_cmd)
         self.assertIn("-qp", vaapi_cmd)
         self.assertEqual(vaapi_cmd[vaapi_cmd.index("-qp") + 1], "24")
         self.assertIn("format=nv12,hwupload", vaapi_cmd[vaapi_cmd.index("-vf") + 1])
@@ -252,6 +254,16 @@ class TestHandBrakeAndParsers(unittest.TestCase):
         qsv_cmd = build_ffmpeg_command(Path("/media/in.mkv"), Path("/media/out.mkv"), qsv_opts, "ffmpeg")
         self.assertIn("hevc_qsv", qsv_cmd)
         self.assertEqual(qsv_cmd[qsv_cmd.index("-global_quality") + 1], "22")
+
+        # On Linux when MFX/QSV session fails (-9), qsv_h265 transparently falls back to hevc_vaapi
+        with (
+            patch("app.handbrake.platform.system", return_value="Linux"),
+            patch("app.handbrake.is_qsv_runtime_working", return_value=False),
+        ):
+            fallback_cmd = build_ffmpeg_command(Path("/media/in.mkv"), Path("/media/out.mkv"), qsv_opts, "ffmpeg")
+            self.assertIn("-vaapi_device", fallback_cmd)
+            self.assertIn("hevc_vaapi", fallback_cmd)
+            self.assertNotIn("qsv=qs@va", fallback_cmd)
 
         # When HandBrakeCLI lacks qsv_h265, auto mode must route to ffmpeg
         with (
