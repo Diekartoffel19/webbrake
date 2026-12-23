@@ -241,8 +241,12 @@ class TestHandBrakeAndParsers(unittest.TestCase):
 
     def test_intel_qsv_and_vaapi_ffmpeg_and_auto_routing(self) -> None:
         vaapi_opts = EncodeOptions(container="mkv", video_encoder="vaapi_h265", rf=23.5)
-        vaapi_cmd = build_ffmpeg_command(Path("/media/in.mkv"), Path("/media/out.mkv"), vaapi_opts, "ffmpeg")
-        self.assertIn("-vaapi_device", vaapi_cmd)
+        vaapi_cmd = build_ffmpeg_command(
+            Path("/media/in.mkv"), Path("/media/out.mkv"), vaapi_opts, "ffmpeg", validate_external_files=False
+        )
+        self.assertIn("-init_hw_device", vaapi_cmd)
+        self.assertIn("-filter_hw_device", vaapi_cmd)
+        self.assertIn("va", vaapi_cmd)
         self.assertIn("hevc_vaapi", vaapi_cmd)
         self.assertIn("-rc_mode", vaapi_cmd)
         self.assertIn("CQP", vaapi_cmd)
@@ -251,7 +255,9 @@ class TestHandBrakeAndParsers(unittest.TestCase):
         self.assertIn("format=nv12,hwupload", vaapi_cmd[vaapi_cmd.index("-vf") + 1])
 
         qsv_opts = EncodeOptions(container="mkv", video_encoder="qsv_h265", rf=22.4, encoder_preset="fast")
-        qsv_cmd = build_ffmpeg_command(Path("/media/in.mkv"), Path("/media/out.mkv"), qsv_opts, "ffmpeg")
+        qsv_cmd = build_ffmpeg_command(
+            Path("/media/in.mkv"), Path("/media/out.mkv"), qsv_opts, "ffmpeg", validate_external_files=False
+        )
         self.assertIn("hevc_qsv", qsv_cmd)
         self.assertEqual(qsv_cmd[qsv_cmd.index("-global_quality") + 1], "22")
 
@@ -259,10 +265,12 @@ class TestHandBrakeAndParsers(unittest.TestCase):
         with (
             patch("app.handbrake.platform.system", return_value="Linux"),
             patch("app.handbrake.is_qsv_runtime_working", return_value=False),
+            patch("app.handbrake.probe_vaapi_encoder", return_value=(True, {"LIBVA_DRIVER_NAME": "i965"}, ["-low_power", "1"], "")),
         ):
             fallback_cmd = build_ffmpeg_command(Path("/media/in.mkv"), Path("/media/out.mkv"), qsv_opts, "ffmpeg")
-            self.assertIn("-vaapi_device", fallback_cmd)
+            self.assertIn("-filter_hw_device", fallback_cmd)
             self.assertIn("hevc_vaapi", fallback_cmd)
+            self.assertIn("-low_power", fallback_cmd)
             self.assertNotIn("qsv=qs@va", fallback_cmd)
 
         # When HandBrakeCLI lacks qsv_h265, auto mode must route to ffmpeg

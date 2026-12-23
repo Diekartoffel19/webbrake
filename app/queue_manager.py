@@ -20,6 +20,7 @@ from app.handbrake import (
     build_ffmpeg_command,
     build_handbrake_command,
     find_handbrake_cli,
+    get_ffmpeg_runtime_env,
     parse_ffmpeg_progress_block,
     parse_handbrake_progress,
     resolve_engine,
@@ -549,6 +550,7 @@ class QueueManager:
             encoder=options.video_encoder,
             use_handbrake_preset=options.use_handbrake_preset,
         )
+        proc_env = None
         if engine == "handbrake":
             hb_bin = find_handbrake_cli()
             if not hb_bin:
@@ -558,6 +560,12 @@ class QueueManager:
             ff_bin = find_ffmpeg()
             if not ff_bin:
                 raise RuntimeError("FFmpeg nicht verfügbar")
+            env_overrides, preflight_err = get_ffmpeg_runtime_env(options)
+            if preflight_err:
+                raise RuntimeError(preflight_err)
+            if env_overrides:
+                proc_env = os.environ.copy()
+                proc_env.update(env_overrides)
             cmd = build_ffmpeg_command(input_path, temp_output, options, ff_bin)
 
         duration_sec = None
@@ -585,6 +593,7 @@ class QueueManager:
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             bufsize=0,
+            env=proc_env,
         )
         with self._state_lock:
             self._active_procs[job_id] = proc
@@ -699,7 +708,7 @@ class QueueManager:
 
         if retcode != 0 or not temp_output.exists() or temp_output.stat().st_size == 0:
             self._safe_unlink(temp_output)
-            err_tail = "\n".join(list(stderr_lines)[-5:]) or f"Prozess beendet mit Exit-Code {retcode}"
+            err_tail = "\n".join(list(stderr_lines)[-15:]) or f"Prozess beendet mit Exit-Code {retcode}"
             self._update_job(
                 job_id,
                 status="failed",

@@ -279,6 +279,122 @@ def find_handbrake_cli() -> str | None:
 _HB_ENCODERS_CACHE: set[str] | None = None
 _FF_ENCODERS_CACHE: set[str] | None = None
 _QSV_RUNTIME_CACHE: bool | None = None
+_VAAPI_PROBE_CACHE: dict[str, tuple[bool, dict[str, str], list[str], str]] = {}
+
+
+def clear_gpu_probe_caches() -> None:
+    """Reset cached GPU/encoder detection after driver installation."""
+    global _HB_ENCODERS_CACHE, _FF_ENCODERS_CACHE, _QSV_RUNTIME_CACHE
+    _HB_ENCODERS_CACHE = None
+    _FF_ENCODERS_CACHE = None
+    _QSV_RUNTIME_CACHE = None
+    _VAAPI_PROBE_CACHE.clear()
+
+
+def probe_vaapi_encoder(vcodec: str) -> tuple[bool, dict[str, str], list[str], str]:
+    """Probe working VAAPI driver (iHD vs iHD low_power vs i965) for vcodec on Linux.
+
+    Returns (ok, env_overrides, extra_encoder_args, last_error).
+    """
+    if platform.system() != "Linux":
+        return True, {}, [], ""
+
+    if vcodec in _VAAPI_PROBE_CACHE:
+        return _VAAPI_PROBE_CACHE[vcodec]
+
+    ff_bin = find_ffmpeg()
+    dri_dev = "/dev/dri/renderD128" if os.path.exists("/dev/dri/renderD128") else "/dev/dri/card0"
+    if not ff_bin or not os.path.exists(dri_dev):
+        res = (False, {}, [], f"GPU-Gerät {dri_dev} fehlt im Container.")
+        _VAAPI_PROBE_CACHE[vcodec] = res
+        return res
+
+    candidates: list[tuple[dict[str, str], list[str]]] = [
+        ({}, []),
+        ({}, ["-low_power", "1"]),
+        ({"LIBVA_DRIVER_NAME": "i965"}, []),
+        ({"LIBVA_DRIVER_NAME": "iHD"}, []),
+        ({"LIBVA_DRIVER_NAME": "iHD"}, ["-low_power", "1"]),
+    ]
+
+    last_err = ""
+    for env_override, extra_args in candidates:
+        test_env = os.environ.copy()
+        test_env.update(env_override)
+        test_cmd = [
+            ff_bin,
+            "-hide_banner",
+            "-v",
+            "error",
+            "-init_hw_device",
+            f"vaapi=va:{dri_dev}",
+            "-filter_hw_device",
+            "va",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc=duration=0.1:size=320x180:rate=24",
+            "-frames:v",
+            "1",
+            "-vf",
+            "format=nv12,hwupload",
+            "-c:v",
+            vcodec,
+            *extra_args,
+            "-rc_mode",
+            "CQP",
+            "-qp",
+            "24",
+            "-f",
+            "null",
+            "-",
+        ]
+        try:
+            proc = subprocess.run(
+                test_cmd,
+                env=test_env,
+                capture_output=True,
+                text=True,
+                timeout=6,
+                check=False,
+            )
+            if proc.returncode == 0:
+                res = (True, env_override, extra_args, "")
+                _VAAPI_PROBE_CACHE[vcodec] = res
+                return res
+            last_err = (proc.stderr or proc.stdout or "").strip()
+        except (OSError, subprocess.SubprocessError) as exc:
+            last_err = str(exc)
+
+    # Do not permanently cache failures so installing drivers works immediately,
+    # or clear via clear_gpu_probe_caches()
+    return False, {}, [], last_err
+
+
+def get_ffmpeg_runtime_env(options: EncodeOptions) -> tuple[dict[str, str], str | None]:
+    """Return environment overrides (e.g. LIBVA_DRIVER_NAME) and pre-flight hint for VAAPI."""
+    if platform.system() != "Linux":
+        return {}, None
+    encoder = options.video_encoder
+    if encoder.startswith("qsv_") and not is_qsv_runtime_working():
+        encoder = "vaapi_" + encoder[4:]
+    if not encoder.startswith("vaapi_"):
+        return {}, None
+
+    vcodec = FFMPEG_CODEC_MAP.get(encoder, "hevc_vaapi")
+    ok, env_override, _, last_err = probe_vaapi_encoder(vcodec)
+    if ok:
+        return env_override, None
+
+    hint = (
+        f"Intel Hardware-Encoder ({vcodec}) konnte nicht gestartet werden. "
+        "Auf Debian/Ubuntu LXC fehlt meist 'intel-media-va-driver-non-free' (aus dem non-free Repo). "
+        "Lösung: Klicke oben rechts auf '⚙ Server -> 🔧 Intel GPU-Treiber installieren' "
+        "(oder im LXC: bash setup-intel-gpu.sh)."
+    )
+    if last_err:
+        hint += f"\nDetails: {last_err}"
+    return {}, hint
 
 
 def is_qsv_runtime_working() -> bool:
@@ -922,8 +1038,19 @@ def build_ffmpeg_command(
     use_qsv = encoder.startswith("qsv_")
     dri_dev = "/dev/dri/renderD128" if os.path.exists("/dev/dri/renderD128") else "/dev/dri/card0"
 
+    vaapi_extra_args: list[str] = []
     if use_vaapi:
-        cmd.extend(["-vaapi_device", dri_dev])
+        cmd.extend(
+            [
+                "-init_hw_device",
+                f"vaapi=va:{dri_dev}",
+                "-filter_hw_device",
+                "va",
+            ]
+        )
+        if validate_external_files and platform.system() == "Linux":
+            vcodec_probe = FFMPEG_CODEC_MAP.get(encoder, "hevc_vaapi")
+            _, _, vaapi_extra_args, _ = probe_vaapi_encoder(vcodec_probe)
     elif use_qsv and platform.system() == "Linux":
         cmd.extend(
             [
@@ -999,6 +1126,8 @@ def build_ffmpeg_command(
         vcodec = "libvpx-vp9"
 
     cmd.extend(["-c:v", vcodec])
+    if vaapi_extra_args:
+        cmd.extend(vaapi_extra_args)
 
     if encoder in ("x265_10bit", "x264_10bit", "svt_av1_10bit"):
         cmd.extend(["-pix_fmt", "yuv420p10le"])

@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import json
+import platform
 import shlex
+import subprocess
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, AsyncGenerator
@@ -18,6 +20,7 @@ from app.handbrake import (
     QUICK_PROFILES,
     build_ffmpeg_command,
     build_handbrake_command,
+    clear_gpu_probe_caches,
     find_handbrake_cli,
     get_engine_capabilities,
     list_handbrake_presets,
@@ -303,6 +306,37 @@ async def api_apply_update(payload: ApplyUpdateRequest = ApplyUpdateRequest()) -
         return await asyncio.to_thread(apply_update, trigger_restart=True)
     except RuntimeError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/gpu/setup")
+async def api_gpu_setup() -> dict[str, Any]:
+    """Install non-free Intel VAAPI/QSV shader drivers in Debian/Ubuntu LXC and verify encoding."""
+    if platform.system() != "Linux":
+        raise HTTPException(status_code=400, detail="Intel LXC GPU-Setup ist nur unter Linux verfügbar.")
+    script_path = BASE_DIR / "setup-intel-gpu.sh"
+    if not script_path.exists():
+        raise HTTPException(status_code=404, detail="setup-intel-gpu.sh nicht gefunden.")
+
+    def _run_setup() -> dict[str, Any]:
+        proc = subprocess.run(
+            ["bash", str(script_path)],
+            cwd=str(BASE_DIR),
+            capture_output=True,
+            text=True,
+            timeout=180,
+            check=False,
+        )
+        clear_gpu_probe_caches()
+        output = ((proc.stdout or "") + "\n" + (proc.stderr or "")).strip()
+        return {
+            "ok": proc.returncode == 0,
+            "returncode": proc.returncode,
+            "output": output,
+            "hardware": get_system_hardware(),
+            "engines": get_engine_capabilities(),
+        }
+
+    return await asyncio.to_thread(_run_setup)
 
 
 @app.get("/api/events")

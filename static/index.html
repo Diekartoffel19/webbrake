@@ -1010,6 +1010,17 @@
         </div>
         <div class="system-info-box" id="systemInfoBox"></div>
 
+        <div class="update-box" id="gpuSetupBox">
+          <div class="update-box-header">
+            <div>
+              <strong>Intel QuickSync / VAAPI Treiber (LXC)</strong>
+              <div class="muted">Aktiviert Debian <code>non-free</code> &amp; installiert <code>intel-media-va-driver-non-free</code></div>
+            </div>
+            <button class="btn btn-secondary btn-xs" id="btnSetupIntelGpu" type="button">🔧 Intel GPU-Treiber installieren &amp; testen</button>
+          </div>
+          <pre class="code-box hidden" id="gpuSetupOutput" style="margin-top:0.55rem;max-height:170px;"></pre>
+        </div>
+
         <div class="update-box" id="updateBox">
           <div class="update-box-header">
             <div>

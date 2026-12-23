@@ -1626,6 +1626,31 @@
     }
   }
 
+  async function runIntelGpuSetup() {
+    const btn = $("btnSetupIntelGpu");
+    const outBox = $("gpuSetupOutput");
+    btn.disabled = true;
+    btn.textContent = "⏳ Installiere & teste (~30s)...";
+    outBox.classList.remove("hidden");
+    outBox.textContent = "Aktiviere non-free Repo und installiere Intel-Treiber im LXC...";
+    try {
+      const res = await api("/api/gpu/setup", { method: "POST" });
+      outBox.textContent = res.output || "Fertig.";
+      if (res.ok) {
+        showToast("Intel GPU-Treiber installiert & getestet!", "ok");
+      } else {
+        showToast("GPU-Setup meldete einen Fehler (siehe Ausgabe)", "err");
+      }
+      await openSettingsModal();
+    } catch (err) {
+      outBox.textContent = `Fehler: ${err.message}`;
+      showToast(err.message, "err");
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "🔧 Intel GPU-Treiber installieren & testen";
+    }
+  }
+
   // ---------- Modals ----------
   async function openSettingsModal() {
     await loadSystem();
@@ -1848,6 +1873,7 @@
     $("headerUpdateBtn").addEventListener("click", openSettingsModal);
     $("btnCheckUpdate").addEventListener("click", () => checkUpdate(true, true));
     $("btnApplyUpdate").addEventListener("click", () => triggerUpdate(false));
+    $("btnSetupIntelGpu").addEventListener("click", runIntelGpuSetup);
 
     $("openSettingsBtn").addEventListener("click", openSettingsModal);
     $("closeSettingsBtn").addEventListener("click", () => $("settingsModal").classList.add("hidden"));
