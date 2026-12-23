@@ -34,6 +34,7 @@ from app.media import (
     scan_folder_videos,
 )
 from app.models import (
+    ApplyUpdateRequest,
     BatchProbeRequest,
     CommandPreviewRequest,
     CreateJobsRequest,
@@ -41,6 +42,7 @@ from app.models import (
     SettingsUpdateRequest,
 )
 from app.queue_manager import QueueManager
+from app.updater import apply_update, get_update_status
 
 queue_manager = QueueManager()
 
@@ -252,6 +254,28 @@ async def api_update_settings(payload: SettingsUpdateRequest) -> dict[str, Any]:
         queue_manager.notify_config_changed()
         return updated
     except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/update/status")
+async def api_update_status(fetch: bool = Query(default=False)) -> dict[str, Any]:
+    status = await asyncio.to_thread(get_update_status, fetch=fetch)
+    stats = queue_manager.get_stats()
+    status["running_jobs"] = stats.get("running", 0)
+    return status
+
+
+@app.post("/api/update/apply")
+async def api_apply_update(payload: ApplyUpdateRequest = ApplyUpdateRequest()) -> dict[str, Any]:
+    stats = queue_manager.get_stats()
+    if stats.get("running", 0) > 0 and not payload.force:
+        raise HTTPException(
+            status_code=409,
+            detail="Es laufen aktuell noch Kodierungen. Bitte warte bis diese fertig sind oder bestätige den erzwungenen Neustart.",
+        )
+    try:
+        return await asyncio.to_thread(apply_update, trigger_restart=True)
+    except RuntimeError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 

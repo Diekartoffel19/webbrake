@@ -39,6 +39,9 @@
       <div class="pill pill-accent" id="savingsPill" title="Insgesamt eingesparter Speicherplatz">
         <span>Gespart: <strong id="totalSavedText">0 B</strong></span>
       </div>
+      <button class="btn btn-update btn-sm hidden" id="headerUpdateBtn" type="button" title="Neues Update auf GitHub verfügbar">
+        ⬆ Update verfügbar
+      </button>
       <button class="btn btn-secondary btn-sm" id="openSettingsBtn" type="button">
         ⚙ Server
       </button>
@@ -999,6 +1002,20 @@
           </div>
         </div>
         <div class="system-info-box" id="systemInfoBox"></div>
+
+        <div class="update-box" id="updateBox">
+          <div class="update-box-header">
+            <div>
+              <strong>Software-Update (GitHub)</strong>
+              <div class="muted" id="updateVersionInfo">Prüfe Version...</div>
+            </div>
+            <div style="display:flex;gap:0.4rem;">
+              <button class="btn btn-ghost btn-xs" id="btnCheckUpdate" type="button">↻ Prüfen</button>
+              <button class="btn btn-update btn-xs hidden" id="btnApplyUpdate" type="button">⬆ Updaten &amp; Neustart</button>
+            </div>
+          </div>
+          <div id="updateStatusDetail" class="update-status-detail"></div>
+        </div>
       </div>
       <div class="modal-footer">
         <button class="btn btn-ghost" id="cancelSettingsBtn" type="button">Abbrechen</button>

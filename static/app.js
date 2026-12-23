@@ -1344,6 +1344,119 @@
     };
   }
 
+  // ---------- Self-Update (GitHub) ----------
+  async function checkUpdate(fetchRemote = false, showFeedback = false) {
+    const checkBtn = $("btnCheckUpdate");
+    if (checkBtn) checkBtn.disabled = true;
+    try {
+      const data = await api(`/api/update/status?fetch=${fetchRemote ? "true" : "false"}`);
+      renderUpdateStatus(data);
+      if (showFeedback) {
+        if (data.error) showToast(data.error, "err");
+        else if (data.update_available)
+          showToast(`${data.commits_behind} neue(s) Update(s) auf GitHub verfügbar!`, "ok");
+        else showToast("WebBrake ist bereits aktuell ✓", "ok");
+      }
+      return data;
+    } catch (err) {
+      if (showFeedback) showToast(`Update-Prüfung fehlgeschlagen: ${err.message}`, "err");
+      return null;
+    } finally {
+      if (checkBtn) checkBtn.disabled = false;
+    }
+  }
+
+  function renderUpdateStatus(data) {
+    if (!data) return;
+    const headerBtn = $("headerUpdateBtn");
+    const applyBtn = $("btnApplyUpdate");
+    const verEl = $("updateVersionInfo");
+    const detailEl = $("updateStatusDetail");
+
+    if (data.local_commit) {
+      verEl.textContent = `Version ${data.local_commit} (${data.branch || "main"}) — ${data.local_message || ""}`;
+    } else {
+      verEl.textContent = "Keine Git-Version erkannt";
+    }
+
+    if (data.update_available) {
+      headerBtn.classList.remove("hidden");
+      headerBtn.textContent = `⬆ Update (${data.commits_behind})`;
+      if (data.can_self_update) {
+        applyBtn.classList.remove("hidden");
+      }
+      const commitsHtml = (data.incoming_commits || [])
+        .map((c) => `<li>${escapeHtml(c)}</li>`)
+        .join("");
+      detailEl.innerHTML = `
+        <span class="badge badge-ok">⬆ ${data.commits_behind} neue(r) Commit(s) verfügbar (Ziel: ${escapeHtml(data.remote_commit || "")})</span>
+        ${commitsHtml ? `<ul class="update-commits-list">${commitsHtml}</ul>` : ""}
+      `;
+    } else {
+      headerBtn.classList.add("hidden");
+      applyBtn.classList.add("hidden");
+      if (data.error) {
+        detailEl.innerHTML = `<span class="badge badge-warn">${escapeHtml(data.error)}</span>`;
+      } else {
+        detailEl.innerHTML = `<span class="badge badge-info">✓ Auf dem neuesten Stand</span>`;
+      }
+    }
+  }
+
+  async function waitForServerAndReload() {
+    for (let attempt = 0; attempt < 30; attempt++) {
+      await new Promise((r) => setTimeout(r, 1500));
+      try {
+        const res = await fetch("/api/system", { cache: "no-store" });
+        if (res.ok) {
+          window.location.reload();
+          return;
+        }
+      } catch (_) {}
+    }
+    showToast("Server antwortet noch nicht — bitte Seite manuell neu laden.", "err");
+  }
+
+  async function triggerUpdate(force = false) {
+    const applyBtn = $("btnApplyUpdate");
+    applyBtn.disabled = true;
+    applyBtn.textContent = "⏳ Aktualisiere...";
+    try {
+      const res = await fetch("/api/update/apply", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ force }),
+      });
+      if (res.status === 409) {
+        const err = await res.json().catch(() => ({}));
+        const ok = window.confirm(
+          `${err.detail || "Es laufen aktive Kodierungen."}\n\nTrotzdem jetzt updaten und neu starten?`
+        );
+        if (ok) {
+          return await triggerUpdate(true);
+        }
+        return;
+      }
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(err.detail || `HTTP ${res.status}`);
+      }
+      const data = await res.json();
+      showToast(data.message, "ok");
+      $("updateStatusDetail").innerHTML = `<span class="badge badge-warn">🔄 ${escapeHtml(data.message)}</span>`;
+      if (data.restarting) {
+        await waitForServerAndReload();
+      } else {
+        await checkUpdate(false, false);
+      }
+    } catch (err) {
+      showToast(`Update fehlgeschlagen: ${err.message}`, "err");
+    } finally {
+      applyBtn.disabled = false;
+      applyBtn.textContent = "⬆ Updaten & Neustart";
+    }
+  }
+
   // ---------- Modals ----------
   async function openSettingsModal() {
     await loadSystem();
@@ -1363,6 +1476,7 @@
       <div><strong>GPU-Passthrough:</strong> /dev/dri (Intel/AMD): ${hw.gpu?.vaapi_qsv_dri ? "Verfügbar ✓" : "Nicht erkannt"} · NVIDIA: ${hw.gpu?.nvidia_smi ? "Verfügbar ✓" : "Nicht erkannt"}</div>
     `;
     $("settingsModal").classList.remove("hidden");
+    checkUpdate(true, false);
   }
 
   async function saveSettings() {
@@ -1535,6 +1649,10 @@
       }
     });
 
+    $("headerUpdateBtn").addEventListener("click", openSettingsModal);
+    $("btnCheckUpdate").addEventListener("click", () => checkUpdate(true, true));
+    $("btnApplyUpdate").addEventListener("click", () => triggerUpdate(false));
+
     $("openSettingsBtn").addEventListener("click", openSettingsModal);
     $("closeSettingsBtn").addEventListener("click", () => $("settingsModal").classList.add("hidden"));
     $("cancelSettingsBtn").addEventListener("click", () => $("settingsModal").classList.add("hidden"));
@@ -1560,6 +1678,7 @@
 
     await loadSystem();
     await Promise.all([loadPresets(), loadDirectory(""), loadJobs()]);
+    checkUpdate(true, false);
     connectSSE();
   }
 

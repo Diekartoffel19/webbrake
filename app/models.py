@@ -240,3 +240,9 @@ class SettingsUpdateRequest(BaseModel):
     output_root: str | None = None
     max_concurrent_jobs: int | None = Field(default=None, ge=1, le=8)
     default_engine: Literal["auto", "handbrake", "ffmpeg"] | None = None
+
+
+class ApplyUpdateRequest(BaseModel):
+    """Trigger self-update from GitHub."""
+
+    force: bool = False

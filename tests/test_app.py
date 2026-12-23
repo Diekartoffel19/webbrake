@@ -254,6 +254,14 @@ class TestPathSafetyAndAPI(unittest.TestCase):
         self.assertIn("command", data)
         self.assertIn("clip_compressed.mp4", data["command"])
 
+    def test_update_status_endpoint(self) -> None:
+        resp = self.client.get("/api/update/status", params={"fetch": "false"})
+        self.assertEqual(resp.status_code, 200)
+        data = resp.json()
+        self.assertTrue(data["is_git_repo"])
+        self.assertIsNotNone(data["local_commit"])
+        self.assertIn("update_available", data)
+
     def test_browse_and_end_to_end_compression(self) -> None:
         ffmpeg = find_ffmpeg()
         if not ffmpeg:

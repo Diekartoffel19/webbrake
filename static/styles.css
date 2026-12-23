@@ -265,6 +265,17 @@ body {
   background: rgba(239, 68, 68, 0.28);
 }
 
+.btn-update {
+  background: linear-gradient(135deg, var(--green), #059669);
+  color: #06140e;
+  border-color: rgba(16, 185, 129, 0.45);
+  box-shadow: 0 3px 12px rgba(16, 185, 129, 0.28);
+}
+
+.btn-update:hover:not(:disabled) {
+  filter: brightness(1.08);
+}
+
 .btn-lg {
   width: 100%;
   padding: 0.82rem 1.2rem;
@@ -1273,6 +1284,36 @@ body {
   font-size: 0.8rem;
   color: var(--muted);
   line-height: 1.6;
+}
+
+.update-box {
+  margin-top: 0.85rem;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 0.75rem 0.85rem;
+}
+
+.update-box-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.6rem;
+  flex-wrap: wrap;
+}
+
+.update-status-detail {
+  margin-top: 0.55rem;
+  font-size: 0.78rem;
+  color: var(--muted);
+}
+
+.update-commits-list {
+  margin: 0.35rem 0 0;
+  padding-left: 1.1rem;
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: 0.75rem;
+  color: #cbd5e1;
 }
 
 .code-box {
