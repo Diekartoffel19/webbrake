@@ -479,8 +479,36 @@ def get_system_hardware() -> dict[str, Any]:
         except OSError:
             pass
 
+    render_node = Path("/dev/dri/renderD128")
     has_dri = Path("/dev/dri").exists()
+    render_exists = render_node.exists()
+    render_accessible = render_exists and os.access(render_node, os.R_OK | os.W_OK)
     has_nvidia = shutil.which("nvidia-smi") is not None
+
+    vaapi_driver = None
+    vaapi_encode_codecs: list[str] = []
+    if render_accessible and shutil.which("vainfo"):
+        try:
+            proc = subprocess.run(
+                ["vainfo", "--display", "drm", "--device", str(render_node)],
+                capture_output=True,
+                text=True,
+                timeout=5,
+                check=False,
+            )
+            out = (proc.stdout or "") + "\n" + (proc.stderr or "")
+            for line in out.splitlines():
+                if "Driver version:" in line:
+                    vaapi_driver = line.split("Driver version:", 1)[1].strip()
+                if "VAEntrypointEncSlice" in line:
+                    if "H264" in line and "H264" not in vaapi_encode_codecs:
+                        vaapi_encode_codecs.append("H264")
+                    if "HEVC" in line and "HEVC" not in vaapi_encode_codecs:
+                        vaapi_encode_codecs.append("HEVC")
+                    if "AV1" in line and "AV1" not in vaapi_encode_codecs:
+                        vaapi_encode_codecs.append("AV1")
+        except (OSError, subprocess.SubprocessError):
+            pass
 
     return {
         "platform": platform.system(),
@@ -489,7 +517,11 @@ def get_system_hardware() -> dict[str, Any]:
         "mem_available": mem_avail,
         "media_disk": get_disk_usage(config.media_root),
         "gpu": {
-            "vaapi_qsv_dri": has_dri,
+            "vaapi_qsv_dri": render_accessible or has_dri,
+            "render_node_exists": render_exists,
+            "render_node_accessible": render_accessible,
+            "vaapi_driver": vaapi_driver,
+            "vaapi_encode_codecs": vaapi_encode_codecs,
             "nvidia_smi": has_nvidia,
         },
     }

@@ -22,6 +22,11 @@ apt-get install -y --no-install-recommends \
   git \
   ca-certificates
 
+# Optional: Intel QuickSync / VAAPI Treiber (best-effort, falls Intel iGPU durchgereicht wird)
+apt-get install -y --no-install-recommends vainfo 2>/dev/null || true
+apt-get install -y --no-install-recommends intel-media-va-driver-non-free 2>/dev/null || \
+  apt-get install -y --no-install-recommends intel-media-va-driver 2>/dev/null || true
+
 echo "==> [2/5] Prüfe Medienverzeichnis (${MEDIA_ROOT})..."
 mkdir -p "${MEDIA_ROOT}"
 mkdir -p "${APP_DIR}/data"

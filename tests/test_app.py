@@ -8,6 +8,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
@@ -18,6 +19,7 @@ from app.handbrake import (
     build_handbrake_command,
     parse_ffmpeg_progress_block,
     parse_handbrake_progress,
+    resolve_engine,
 )
 from app.main import app, queue_manager
 from app.media import find_ffmpeg, resolve_safe_path
@@ -236,6 +238,30 @@ class TestHandBrakeAndParsers(unittest.TestCase):
         stripped_opts = EncodeOptions(keep_metadata=False)
         hb_stripped = build_handbrake_command(Path("/media/a.mkv"), Path("/media/b.mkv"), stripped_opts, "HandBrakeCLI")
         self.assertIn("--no-metadata", hb_stripped)
+
+    def test_intel_qsv_and_vaapi_ffmpeg_and_auto_routing(self) -> None:
+        vaapi_opts = EncodeOptions(container="mkv", video_encoder="vaapi_h265", rf=23.5)
+        vaapi_cmd = build_ffmpeg_command(Path("/media/in.mkv"), Path("/media/out.mkv"), vaapi_opts, "ffmpeg")
+        self.assertIn("-vaapi_device", vaapi_cmd)
+        self.assertIn("hevc_vaapi", vaapi_cmd)
+        self.assertIn("-qp", vaapi_cmd)
+        self.assertEqual(vaapi_cmd[vaapi_cmd.index("-qp") + 1], "24")
+        self.assertIn("format=nv12,hwupload", vaapi_cmd[vaapi_cmd.index("-vf") + 1])
+
+        qsv_opts = EncodeOptions(container="mkv", video_encoder="qsv_h265", rf=22.4, encoder_preset="fast")
+        qsv_cmd = build_ffmpeg_command(Path("/media/in.mkv"), Path("/media/out.mkv"), qsv_opts, "ffmpeg")
+        self.assertIn("hevc_qsv", qsv_cmd)
+        self.assertEqual(qsv_cmd[qsv_cmd.index("-global_quality") + 1], "22")
+
+        # When HandBrakeCLI lacks qsv_h265, auto mode must route to ffmpeg
+        with (
+            patch("app.handbrake.find_handbrake_cli", return_value="/usr/bin/HandBrakeCLI"),
+            patch("app.handbrake.find_ffmpeg", return_value="/usr/bin/ffmpeg"),
+            patch("app.handbrake.get_handbrake_supported_encoders", return_value={"x264", "x265"}),
+            patch("app.handbrake.get_ffmpeg_supported_encoders", return_value={"hevc_qsv", "hevc_vaapi"}),
+        ):
+            self.assertEqual(resolve_engine("auto", encoder="qsv_h265"), "ffmpeg")
+            self.assertEqual(resolve_engine("auto", encoder="x265"), "handbrake")
 
 
 class TestPathSafetyAndAPI(unittest.TestCase):

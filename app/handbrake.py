@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import platform
 import re
 import shutil
 import subprocess
@@ -251,8 +252,111 @@ def find_handbrake_cli() -> str | None:
     return None
 
 
+_HB_ENCODERS_CACHE: set[str] | None = None
+_FF_ENCODERS_CACHE: set[str] | None = None
+
+GPU_ENCODER_IDS: tuple[str, ...] = (
+    "qsv_h264",
+    "qsv_h265",
+    "qsv_av1",
+    "vaapi_h264",
+    "vaapi_h265",
+    "vaapi_av1",
+    "nvenc_h264",
+    "nvenc_h265",
+    "nvenc_av1",
+)
+
+FFMPEG_CODEC_MAP: dict[str, str] = {
+    "x264": "libx264",
+    "x264_10bit": "libx264",
+    "x265": "libx265",
+    "x265_10bit": "libx265",
+    "x265_12bit": "libx265",
+    "svt_av1": "libsvtav1",
+    "svt_av1_10bit": "libsvtav1",
+    "VP9": "libvpx-vp9",
+    "VP8": "libvpx",
+    "mpeg4": "mpeg4",
+    "mpeg2": "mpeg2video",
+    "nvenc_h264": "h264_nvenc",
+    "nvenc_h265": "hevc_nvenc",
+    "nvenc_av1": "av1_nvenc",
+    "qsv_h264": "h264_qsv",
+    "qsv_h265": "hevc_qsv",
+    "qsv_av1": "av1_qsv",
+    "vaapi_h264": "h264_vaapi",
+    "vaapi_h265": "hevc_vaapi",
+    "vaapi_av1": "av1_vaapi",
+}
+
+
+def get_handbrake_supported_encoders() -> set[str]:
+    """Discover video encoders actually compiled into the installed HandBrakeCLI."""
+    global _HB_ENCODERS_CACHE
+    if _HB_ENCODERS_CACHE is not None:
+        return _HB_ENCODERS_CACHE
+
+    hb_bin = find_handbrake_cli()
+    if not hb_bin:
+        _HB_ENCODERS_CACHE = set()
+        return _HB_ENCODERS_CACHE
+
+    found: set[str] = set()
+    try:
+        proc = subprocess.run([hb_bin, "--help"], capture_output=True, text=True, timeout=8, check=False)
+        text = (proc.stdout or "") + "\n" + (proc.stderr or "")
+        in_enc_block = False
+        for line in text.splitlines():
+            if "--encoder <string>" in line or "-e, --encoder" in line:
+                in_enc_block = True
+                continue
+            if in_enc_block:
+                if line.strip().startswith("-"):
+                    break
+                for token in re.findall(r"[a-zA-Z0-9_]+", line):
+                    if token in FFMPEG_CODEC_MAP:
+                        found.add(token)
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+    _HB_ENCODERS_CACHE = found
+    return found
+
+
+def get_ffmpeg_supported_encoders() -> set[str]:
+    """Discover video encoders compiled into the installed FFmpeg binary."""
+    global _FF_ENCODERS_CACHE
+    if _FF_ENCODERS_CACHE is not None:
+        return _FF_ENCODERS_CACHE
+
+    ff_bin = find_ffmpeg()
+    if not ff_bin:
+        _FF_ENCODERS_CACHE = set()
+        return _FF_ENCODERS_CACHE
+
+    found: set[str] = set()
+    try:
+        proc = subprocess.run(
+            [ff_bin, "-hide_banner", "-encoders"],
+            capture_output=True,
+            text=True,
+            timeout=8,
+            check=False,
+        )
+        for line in (proc.stdout or "").splitlines():
+            parts = line.strip().split()
+            if len(parts) >= 2 and parts[0].startswith("V"):
+                found.add(parts[1])
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+    _FF_ENCODERS_CACHE = found
+    return found
+
+
 def get_engine_capabilities() -> dict[str, Any]:
-    """Detect installed HandBrakeCLI and FFmpeg binaries and versions."""
+    """Detect installed HandBrakeCLI and FFmpeg binaries, versions, and GPU encoder support."""
     hb_bin = find_handbrake_cli()
     ff_bin = find_ffmpeg()
 
@@ -280,6 +384,11 @@ def get_engine_capabilities() -> dict[str, Any]:
         except (OSError, subprocess.SubprocessError):
             ff_version = "ffmpeg"
 
+    hb_encs = get_handbrake_supported_encoders()
+    ff_encs = get_ffmpeg_supported_encoders()
+    hb_gpu = [e for e in GPU_ENCODER_IDS if e in hb_encs]
+    ff_gpu = [e for e in GPU_ENCODER_IDS if FFMPEG_CODEC_MAP.get(e) in ff_encs]
+
     active_default = "handbrake" if hb_bin else ("ffmpeg" if ff_bin else "none")
     if config.default_engine == "ffmpeg" and ff_bin:
         active_default = "ffmpeg"
@@ -290,9 +399,11 @@ def get_engine_capabilities() -> dict[str, Any]:
         "handbrake_available": hb_bin is not None,
         "handbrake_bin": hb_bin,
         "handbrake_version": hb_version,
+        "handbrake_gpu_encoders": hb_gpu,
         "ffmpeg_available": ff_bin is not None,
         "ffmpeg_bin": ff_bin,
         "ffmpeg_version": ff_version,
+        "ffmpeg_gpu_encoders": ff_gpu,
         "active_engine": active_default,
     }
 
@@ -342,12 +453,36 @@ def list_handbrake_presets() -> list[dict[str, str]]:
     return unique
 
 
-def resolve_engine(requested: str) -> str:
-    """Resolve 'auto', 'handbrake', or 'ffmpeg' to an available backend."""
+def resolve_engine(
+    requested: str,
+    encoder: str | None = None,
+    *,
+    use_handbrake_preset: bool = False,
+) -> str:
+    """Resolve 'auto', 'handbrake', or 'ffmpeg' to an available backend.
+
+    When 'auto' is selected and a GPU encoder (QSV/VAAPI/NVENC) is chosen that the
+    distro HandBrakeCLI binary was compiled without, automatically route to FFmpeg.
+    """
     hb_bin = find_handbrake_cli()
     ff_bin = find_ffmpeg()
 
     effective = config.default_engine if requested == "auto" else requested
+
+    if (
+        effective == "auto"
+        and not use_handbrake_preset
+        and encoder
+        and encoder in GPU_ENCODER_IDS
+        and hb_bin
+        and ff_bin
+    ):
+        hb_encs = get_handbrake_supported_encoders()
+        ff_encs = get_ffmpeg_supported_encoders()
+        ff_codec = FFMPEG_CODEC_MAP.get(encoder)
+        if encoder not in hb_encs and ff_codec and ff_codec in ff_encs:
+            return "ffmpeg"
+
     if effective == "handbrake":
         if hb_bin:
             return "handbrake"
@@ -700,9 +835,22 @@ def build_ffmpeg_command(
 
     encoder = options.video_encoder
     use_vaapi = encoder.startswith("vaapi_")
+    use_qsv = encoder.startswith("qsv_")
+    dri_dev = "/dev/dri/renderD128" if os.path.exists("/dev/dri/renderD128") else "/dev/dri/card0"
+
     if use_vaapi:
-        vaapi_dev = "/dev/dri/renderD128" if os.path.exists("/dev/dri/renderD128") else "/dev/dri/card0"
-        cmd.extend(["-vaapi_device", vaapi_dev])
+        cmd.extend(["-vaapi_device", dri_dev])
+    elif use_qsv and platform.system() == "Linux":
+        cmd.extend(
+            [
+                "-init_hw_device",
+                f"vaapi=va:{dri_dev}",
+                "-init_hw_device",
+                "qsv=qs@va",
+                "-filter_hw_device",
+                "qs",
+            ]
+        )
 
     # Range in seconds
     if options.range_mode == "seconds" and options.range_start.strip():
@@ -762,29 +910,7 @@ def build_ffmpeg_command(
         cmd.extend(["-map_metadata", "-1"])
 
     # Video codec mapping
-    codec_map = {
-        "x264": "libx264",
-        "x264_10bit": "libx264",
-        "x265": "libx265",
-        "x265_10bit": "libx265",
-        "x265_12bit": "libx265",
-        "svt_av1": "libsvtav1",
-        "svt_av1_10bit": "libsvtav1",
-        "VP9": "libvpx-vp9",
-        "VP8": "libvpx",
-        "mpeg4": "mpeg4",
-        "mpeg2": "mpeg2video",
-        "nvenc_h264": "h264_nvenc",
-        "nvenc_h265": "hevc_nvenc",
-        "nvenc_av1": "av1_nvenc",
-        "qsv_h264": "h264_qsv",
-        "qsv_h265": "hevc_qsv",
-        "qsv_av1": "av1_qsv",
-        "vaapi_h264": "h264_vaapi",
-        "vaapi_h265": "hevc_vaapi",
-        "vaapi_av1": "av1_vaapi",
-    }
-    vcodec = codec_map.get(encoder, "libx265")
+    vcodec = FFMPEG_CODEC_MAP.get(encoder, "libx265")
     if options.container == "webm" and vcodec not in ("libsvtav1", "libvpx-vp9", "libvpx"):
         vcodec = "libvpx-vp9"
 
@@ -802,16 +928,17 @@ def build_ffmpeg_command(
         cmd.extend(["-b:v", f"{options.video_bitrate_kbps}k"])
     else:
         rf_val = f"{options.rf:g}"
+        rf_int = str(max(1, min(51, int(round(options.rf)))))
         if vcodec in ("libx264", "libx265", "libsvtav1"):
             cmd.extend(["-crf", rf_val])
         elif vcodec in ("libvpx-vp9", "libvpx"):
             cmd.extend(["-crf", rf_val, "-b:v", "0"])
         elif vcodec.endswith("_nvenc"):
-            cmd.extend(["-cq", rf_val])
+            cmd.extend(["-cq", rf_int])
         elif vcodec.endswith("_qsv"):
-            cmd.extend(["-global_quality", rf_val])
+            cmd.extend(["-global_quality", rf_int])
         elif vcodec.endswith("_vaapi"):
-            cmd.extend(["-qp", rf_val])
+            cmd.extend(["-qp", rf_int])
 
     # Speed preset, tune, profile, level
     if vcodec in ("libx264", "libx265"):
@@ -820,6 +947,20 @@ def build_ffmpeg_command(
             cmd.extend(["-tune", options.encoder_tune])
     elif vcodec == "libsvtav1":
         cmd.extend(["-preset", SVT_AV1_PRESET_MAP.get(options.encoder_preset, "6")])
+    elif vcodec.endswith("_qsv"):
+        qsv_ff_preset = {
+            "ultrafast": "veryfast",
+            "superfast": "veryfast",
+            "veryfast": "veryfast",
+            "faster": "faster",
+            "fast": "fast",
+            "medium": "medium",
+            "slow": "slow",
+            "slower": "slower",
+            "veryslow": "veryslow",
+            "placebo": "veryslow",
+        }
+        cmd.extend(["-preset", qsv_ff_preset.get(options.encoder_preset, "medium")])
 
     if options.encoder_profile != "auto" and vcodec in ("libx264", "libx265"):
         cmd.extend(["-profile:v", options.encoder_profile])
@@ -903,6 +1044,8 @@ def build_ffmpeg_command(
 
     if use_vaapi:
         vf_parts.append("format=nv12,hwupload")
+    elif use_qsv and platform.system() == "Linux":
+        vf_parts.append("format=nv12,hwupload=extra_hw_frames=64")
 
     if vf_parts:
         cmd.extend(["-vf", ",".join(vf_parts)])

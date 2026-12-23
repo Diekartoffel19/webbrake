@@ -1532,11 +1532,26 @@
     $("cfgMaxJobs").value = s.max_concurrent_jobs || 1;
     $("cfgDefaultEngine").value = s.default_engine || "auto";
 
+    const gpu = hw.gpu || {};
+    const driStatus = gpu.render_node_accessible
+      ? `✓ /dev/dri/renderD128 lesbar${gpu.vaapi_driver ? ` (${gpu.vaapi_driver})` : ""}`
+      : gpu.render_node_exists
+      ? "⚠ /dev/dri/renderD128 vorhanden, aber keine Berechtigung"
+      : "✕ /dev/dri/renderD128 fehlt (Proxmox GPU-Passthrough nicht aktiv)";
+    const encodeCodecs = (gpu.vaapi_encode_codecs || []).length
+      ? gpu.vaapi_encode_codecs.join(", ")
+      : "Keine (Treiber fehlt oder vainfo nicht installiert)";
+    const hbGpu = (e.handbrake_gpu_encoders || []).join(", ") || "Keine";
+    const ffGpu = (e.ffmpeg_gpu_encoders || []).join(", ") || "Keine";
+
     $("systemInfoBox").innerHTML = `
       <div><strong>HandBrakeCLI:</strong> ${escapeHtml(e.handbrake_available ? `${e.handbrake_version} (${e.handbrake_bin})` : "Nicht gefunden")}</div>
       <div><strong>FFmpeg:</strong> ${escapeHtml(e.ffmpeg_available ? `${e.ffmpeg_version} (${e.ffmpeg_bin})` : "Nicht gefunden")}</div>
       <div><strong>Hardware:</strong> ${hw.cpu_count || "?"} CPU-Kerne · Plattform: ${escapeHtml(hw.platform || "?")}</div>
-      <div><strong>GPU-Passthrough:</strong> /dev/dri (Intel/AMD): ${hw.gpu?.vaapi_qsv_dri ? "Verfügbar ✓" : "Nicht erkannt"} · NVIDIA: ${hw.gpu?.nvidia_smi ? "Verfügbar ✓" : "Nicht erkannt"}</div>
+      <div><strong>Intel/AMD GPU:</strong> ${escapeHtml(driStatus)}</div>
+      <div><strong>Hardware-Encode (VAAPI):</strong> ${escapeHtml(encodeCodecs)}</div>
+      <div><strong>GPU-Encoder:</strong> HandBrake: ${escapeHtml(hbGpu)} · FFmpeg: ${escapeHtml(ffGpu)}</div>
+      <div><strong>NVIDIA:</strong> ${gpu.nvidia_smi ? "Verfügbar ✓" : "Nicht erkannt"}</div>
     `;
     $("settingsModal").classList.remove("hidden");
     checkUpdate(true, false);

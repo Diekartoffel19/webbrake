@@ -94,7 +94,11 @@ async def api_command_preview(payload: CommandPreviewRequest) -> dict[str, Any]:
     suffix = payload.options.filename_suffix.strip() or "_compressed"
     sample_out = sample_in.with_name(f"{sample_in.stem}{suffix}.{payload.options.container}")
     try:
-        engine = resolve_engine(payload.options.engine)
+        engine = resolve_engine(
+            payload.options.engine,
+            encoder=payload.options.video_encoder,
+            use_handbrake_preset=payload.options.use_handbrake_preset,
+        )
     except RuntimeError:
         engine = "handbrake"
 

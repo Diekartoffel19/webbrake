@@ -189,7 +189,11 @@ class QueueManager:
     # Public Job Operations
     # ------------------------------------------------------------------
     def create_jobs(self, file_paths: list[str], options: EncodeOptions) -> list[dict[str, Any]]:
-        engine = resolve_engine(options.engine)
+        engine = resolve_engine(
+            options.engine,
+            encoder=options.video_encoder,
+            use_handbrake_preset=options.use_handbrake_preset,
+        )
         created: list[dict[str, Any]] = []
 
         for raw_path in file_paths:
@@ -540,7 +544,11 @@ class QueueManager:
         final_output.parent.mkdir(parents=True, exist_ok=True)
         temp_output = final_output.parent / f".webbrake_tmp_{job_id}.{options.container}"
 
-        engine = resolve_engine(options.engine)
+        engine = resolve_engine(
+            options.engine,
+            encoder=options.video_encoder,
+            use_handbrake_preset=options.use_handbrake_preset,
+        )
         if engine == "handbrake":
             hb_bin = find_handbrake_cli()
             if not hb_bin:
