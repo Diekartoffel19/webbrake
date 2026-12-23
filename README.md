@@ -15,20 +15,7 @@
 
 ---
 
-## 1. Auf dein GitHub-Repo pushen
-
-```bash
-git init
-git add .
-git commit -m "Initial commit: WebBrake"
-git branch -M main
-git remote add origin https://github.com/<DEIN-USER>/<DEIN-REPO>.git
-git push -u origin main
-```
-
----
-
-## 2. Im Proxmox LXC Container installieren (Empfohlen)
+## 1. Im Proxmox LXC Container installieren (Empfohlen)
 
 Erstelle in Proxmox einen Debian-12- oder Ubuntu-24.04-LXC (empfohlen: mind. 2–4 CPU-Kerne, 2 GB RAM).
 
@@ -46,7 +33,7 @@ Container danach neu starten (`pct reboot <CTID>`).
 
 ```bash
 apt update && apt install -y git
-git clone https://github.com/<DEIN-USER>/<DEIN-REPO>.git /opt/webbrake
+git clone https://github.com/Diekartoffel19/webbrake.git /opt/webbrake
 cd /opt/webbrake
 bash install.sh
 ```
@@ -68,18 +55,18 @@ bash update.sh
 
 ---
 
-## 3. Alternative: Mit Docker Compose starten
+## 2. Alternative: Mit Docker Compose starten
 
 ```bash
-git clone https://github.com/<DEIN-USER>/<DEIN-REPO>.git
-cd <DEIN-REPO>
+git clone https://github.com/Diekartoffel19/webbrake.git
+cd webbrake
 # Pfad zum Server-Videoordner in docker-compose.yml anpassen (z. B. /mnt/videos:/media)
 docker compose up -d --build
 ```
 
 ---
 
-## 4. Konfiguration
+## 3. Konfiguration
 
 Alle Einstellungen können entweder in `.env` oder direkt in der Web-Oberfläche unter **⚙ Einstellungen** geändert werden:
 
