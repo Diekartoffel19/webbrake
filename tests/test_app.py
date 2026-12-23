@@ -301,10 +301,17 @@ class TestPathSafetyAndAPI(unittest.TestCase):
         self.assertEqual(r_sub.status_code, 200)
         self.assertEqual(r_sub.json()["items"][0]["path"], "movies/sample.mp4")
 
-        # 2. Probe metadata & thumbnail
+        # 2. Probe metadata (single + batch) & thumbnail
         r_probe = self.client.get("/api/probe", params={"path": "movies/sample.mp4"})
         self.assertEqual(r_probe.status_code, 200)
-        self.assertEqual(r_probe.json()["width"], 640)
+        probe_data = r_probe.json()
+        self.assertEqual(probe_data["width"], 640)
+        self.assertEqual(probe_data["extension"], "mp4")
+        self.assertIn("chapter_count", probe_data)
+
+        r_batch = self.client.post("/api/probe/batch", json={"paths": ["movies/sample.mp4"]})
+        self.assertEqual(r_batch.status_code, 200)
+        self.assertIn("movies/sample.mp4", r_batch.json()["items"])
 
         r_thumb = self.client.get("/api/thumbnail", params={"path": "movies/sample.mp4"})
         self.assertEqual(r_thumb.status_code, 200)

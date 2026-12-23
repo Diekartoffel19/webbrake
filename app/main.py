@@ -29,10 +29,12 @@ from app.media import (
     get_system_hardware,
     list_directory,
     probe_video,
+    probe_videos_batch,
     resolve_safe_path,
     scan_folder_videos,
 )
 from app.models import (
+    BatchProbeRequest,
     CommandPreviewRequest,
     CreateJobsRequest,
     ScanFolderRequest,
@@ -149,6 +151,12 @@ async def api_probe(path: str = Query(...)) -> dict[str, Any]:
         raise HTTPException(status_code=403, detail=str(exc)) from exc
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.post("/api/probe/batch")
+async def api_probe_batch(payload: BatchProbeRequest) -> dict[str, Any]:
+    items = await asyncio.to_thread(probe_videos_batch, payload.paths)
+    return {"items": items}
 
 
 @app.get("/api/thumbnail")

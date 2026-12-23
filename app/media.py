@@ -9,6 +9,7 @@ import platform
 import shutil
 import subprocess
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -245,13 +246,18 @@ def probe_video(path: Path) -> dict[str, Any]:
 
     info: dict[str, Any] = {
         "name": resolved.name,
+        "extension": resolved.suffix.lower().lstrip("."),
         "size": stat.st_size,
         "duration": None,
         "bitrate": None,
+        "video_bitrate": None,
         "width": None,
         "height": None,
+        "aspect_ratio": None,
+        "pix_fmt": None,
         "video_codec": None,
         "fps": None,
+        "chapter_count": 0,
         "audio_tracks": [],
         "subtitle_tracks": [],
         "format_name": resolved.suffix.lower().lstrip("."),
@@ -269,6 +275,7 @@ def probe_video(path: Path) -> dict[str, Any]:
         "json",
         "-show_format",
         "-show_streams",
+        "-show_chapters",
         str(resolved),
     ]
     try:
@@ -299,6 +306,8 @@ def probe_video(path: Path) -> dict[str, Any]:
     if fmt.get("format_name"):
         info["format_name"] = fmt["format_name"]
 
+    info["chapter_count"] = len(data.get("chapters") or [])
+
     for stream in data.get("streams") or []:
         ctype = stream.get("codec_type")
         if ctype == "video" and info["video_codec"] is None:
@@ -309,14 +318,30 @@ def probe_video(path: Path) -> dict[str, Any]:
             info["video_codec"] = stream.get("codec_name")
             info["width"] = stream.get("width")
             info["height"] = stream.get("height")
+            info["aspect_ratio"] = stream.get("display_aspect_ratio")
+            info["pix_fmt"] = stream.get("pix_fmt")
             info["fps"] = _parse_fps(stream.get("avg_frame_rate") or stream.get("r_frame_rate"))
+            if stream.get("bit_rate"):
+                try:
+                    info["video_bitrate"] = int(stream["bit_rate"])
+                except ValueError:
+                    pass
         elif ctype == "audio":
             tags = stream.get("tags") or {}
+            audio_br = None
+            if stream.get("bit_rate"):
+                try:
+                    audio_br = int(stream["bit_rate"])
+                except ValueError:
+                    pass
             info["audio_tracks"].append(
                 {
                     "index": stream.get("index"),
                     "codec": stream.get("codec_name"),
                     "channels": stream.get("channels"),
+                    "channel_layout": stream.get("channel_layout", ""),
+                    "bitrate": audio_br,
+                    "sample_rate": stream.get("sample_rate"),
                     "language": tags.get("language", "und"),
                     "title": tags.get("title", ""),
                 }
@@ -338,6 +363,31 @@ def probe_video(path: Path) -> dict[str, Any]:
         _PROBE_CACHE[cache_key] = info
 
     return info
+
+
+def probe_videos_batch(rel_paths: list[str], *, limit: int = 50) -> dict[str, dict[str, Any]]:
+    """Probe multiple video files in parallel (leveraging probe cache)."""
+    targets: list[tuple[str, Path]] = []
+    for raw in rel_paths[:limit]:
+        try:
+            resolved = resolve_safe_path(raw)
+            if resolved.exists() and resolved.is_file() and is_video_file(resolved):
+                targets.append((raw, resolved))
+        except PermissionError:
+            continue
+
+    if not targets:
+        return {}
+
+    results: dict[str, dict[str, Any]] = {}
+    with ThreadPoolExecutor(max_workers=min(6, len(targets))) as pool:
+        future_map = {pool.submit(probe_video, p): raw for raw, p in targets}
+        for fut, raw in future_map.items():
+            try:
+                results[raw] = fut.result(timeout=20)
+            except Exception:
+                continue
+    return results
 
 
 def get_or_create_thumbnail(path: Path) -> Path | None:

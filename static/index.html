@@ -24,7 +24,7 @@
       </div>
       <div>
         <div class="brand-title">WebBrake</div>
-        <div class="brand-sub">Vollständiges HandBrake Web UI · Server-Dateien</div>
+        <div class="brand-sub">HandBrake Web UI · Server-Videos</div>
       </div>
     </div>
 
@@ -46,16 +46,19 @@
   </header>
 
   <main class="layout">
-    <!-- Left Column: Server File Browser -->
+    <!-- STEP 1: Server File Browser -->
     <section class="panel browser-panel">
       <div class="panel-header">
-        <div>
-          <h2>Server-Dateien</h2>
-          <p class="muted" id="mediaRootLabel">Pfad wird geladen...</p>
+        <div class="step-heading">
+          <span class="step-num">1</span>
+          <div>
+            <h2>Videos vom Server wählen</h2>
+            <p class="muted" id="mediaRootLabel">Pfad wird geladen...</p>
+          </div>
         </div>
         <div class="panel-actions">
           <button class="btn btn-ghost btn-sm" id="btnUpDir" type="button" title="Übergeordneter Ordner">↑ Hoch</button>
-          <button class="btn btn-ghost btn-sm" id="btnRefreshFiles" type="button" title="Aktualisieren">↻ Neu laden</button>
+          <button class="btn btn-ghost btn-sm" id="btnRefreshFiles" type="button" title="Aktualisieren">↻</button>
         </div>
       </div>
 
@@ -66,7 +69,7 @@
           type="search"
           id="fileFilterInput"
           class="input"
-          placeholder="Dateien oder Ordner filtern..."
+          placeholder="Nach Dateinamen oder Ordner suchen..."
           autocomplete="off"
         />
         <label class="checkbox-inline">
@@ -77,11 +80,11 @@
 
       <div class="selection-bar">
         <div class="selection-info">
-          <strong id="selectedCount">0</strong> ausgewählt
+          <strong id="selectedCount">0</strong> gewählt
           <span class="muted" id="selectedSize">(0 B)</span>
         </div>
         <div class="selection-buttons">
-          <button class="btn btn-ghost btn-xs" id="btnSelectAllVisible" type="button">Alle wählen</button>
+          <button class="btn btn-ghost btn-xs" id="btnSelectAllVisible" type="button">Alle</button>
           <button class="btn btn-ghost btn-xs" id="btnScanRecursive" type="button" title="Alle Videos inkl. Unterordner hinzufügen">+ Ordner rekursiv</button>
           <button class="btn btn-ghost btn-xs" id="btnClearSelection" type="button">Leeren</button>
         </div>
@@ -92,156 +95,303 @@
           <thead>
             <tr>
               <th class="col-check"></th>
-              <th>Name</th>
+              <th>Datei &amp; Original-Werte</th>
               <th class="col-size">Größe</th>
-              <th class="col-action">Info</th>
             </tr>
           </thead>
           <tbody id="fileTableBody">
-            <tr><td colspan="4" class="empty-cell">Lade Server-Verzeichnis...</td></tr>
+            <tr><td colspan="3" class="empty-cell">Lade Server-Verzeichnis...</td></tr>
           </tbody>
         </table>
       </div>
-
-      <!-- Video Inspector Preview -->
-      <div class="inspector hidden" id="videoInspector">
-        <div class="inspector-thumb-wrap">
-          <img id="inspectorThumb" alt="Vorschau" />
-          <div class="inspector-thumb-fallback" id="inspectorThumbFallback">🎬</div>
-        </div>
-        <div class="inspector-details">
-          <div class="inspector-header">
-            <strong id="inspectorName">—</strong>
-            <div style="display:flex;gap:0.35rem;">
-              <button class="btn btn-ghost btn-xs hidden" id="btnLoadAudioTracks" type="button" title="Erkannte Tonspuren in den Audio-Tab übernehmen">🎵 Spuren übernehmen</button>
-              <button class="btn btn-ghost btn-xs" id="closeInspectorBtn" type="button">✕</button>
-            </div>
-          </div>
-          <div class="inspector-badges" id="inspectorBadges"></div>
-          <div class="inspector-extra muted" id="inspectorExtra"></div>
-        </div>
-      </div>
     </section>
 
-    <!-- Right Column: Full Original HandBrake GUI (7 Tabs) -->
+    <!-- STEP 2: Original vs Target + HandBrake Settings -->
     <section class="panel settings-panel">
       <div class="panel-header">
-        <div>
-          <h2>HandBrake-Einstellungen</h2>
-          <p class="muted">Alle 7 HandBrake-Bereiche + Original-Presets</p>
+        <div class="step-heading">
+          <span class="step-num">2</span>
+          <div>
+            <h2>Einstellungen &amp; Original-Vergleich</h2>
+            <p class="muted">Original-Werte links · Deine Ziel-Einstellungen rechts</p>
+          </div>
         </div>
-        <button class="btn btn-ghost btn-xs" id="btnResetDefaults" type="button">↺ Zurücksetzen</button>
+        <button class="btn btn-ghost btn-xs" id="btnResetDefaults" type="button">↺ Standard</button>
       </div>
 
-      <!-- Preset Selector Bar -->
-      <div class="preset-bar">
-        <div class="form-group" style="margin-bottom:0.5rem;">
-          <label for="quickProfileSelect">Voreinstellung (Preset)</label>
-          <select id="quickProfileSelect" class="select"></select>
-          <small class="hint" id="quickProfileDesc"></small>
+      <!-- Always-visible Original -> Target Comparison Card -->
+      <div class="compare-card" id="compareCard">
+        <div class="compare-empty" id="compareEmpty">
+          <div class="compare-empty-icon">🎬</div>
+          <div>
+            <strong>Kein Video ausgewählt</strong>
+            <p class="muted">Wähle links ein oder mehrere Videos — alle Original-Werte (Auflösung, FPS, Codec, Bitrate, Ton, Untertitel) erscheinen sofort hier und neben jedem Regler.</p>
+          </div>
         </div>
 
-        <div class="hb-native-box" id="hbNativeBox">
+        <div class="compare-loaded hidden" id="compareLoaded">
+          <div class="compare-top">
+            <div class="compare-thumb-wrap">
+              <img id="compareThumb" alt="Vorschau" />
+              <div class="compare-thumb-fallback" id="compareThumbFallback">🎬</div>
+            </div>
+            <div class="compare-file-info">
+              <div class="compare-title-row">
+                <strong id="compareFilename">—</strong>
+                <select id="activeVideoSelect" class="select select-compact hidden" title="Referenz-Video wechseln"></select>
+              </div>
+              <div class="compare-quick-stats" id="compareQuickStats"></div>
+            </div>
+          </div>
+
+          <div class="compare-grid" id="compareGrid"></div>
+        </div>
+      </div>
+
+      <!-- Quick Profile Selector -->
+      <div class="preset-row">
+        <div class="form-group" style="margin-bottom:0;">
+          <label for="quickProfileSelect">Schnellprofil</label>
+          <select id="quickProfileSelect" class="select"></select>
+        </div>
+        <div class="hb-native-inline" id="hbNativeBox">
           <label class="checkbox-inline">
             <input type="checkbox" id="useHbPresetToggle" />
-            <span>Original <strong>HandBrakeCLI Preset</strong> direkt anwenden (<code>-Z</code>)</span>
+            <span>Original HandBrake-Preset (<code>-Z</code>)</span>
           </label>
-          <div id="hbPresetSelectWrap" class="hidden" style="margin-top: 0.5rem;">
+          <div id="hbPresetSelectWrap" class="hidden" style="margin-top:0.4rem;">
             <select id="hbPresetSelect" class="select"></select>
           </div>
         </div>
       </div>
+      <small class="hint" id="quickProfileDesc" style="margin-bottom:0.65rem;"></small>
 
-      <!-- 7 HandBrake GUI Tabs -->
+      <!-- 7 Clean HandBrake Tabs -->
       <div class="tabs tabs-wrap" role="tablist">
-        <button class="tab active" data-tab="summary" type="button">Übersicht</button>
+        <button class="tab active" data-tab="video" type="button">Video</button>
         <button class="tab" data-tab="dimensions" type="button">Abmessungen</button>
-        <button class="tab" data-tab="filters" type="button">Filter</button>
-        <button class="tab" data-tab="video" type="button">Video</button>
         <button class="tab" data-tab="audio" type="button">Audio</button>
         <button class="tab" data-tab="subtitles" type="button">Untertitel</button>
-        <button class="tab" data-tab="output" type="button">Kapitel &amp; Ausgabe</button>
+        <button class="tab" data-tab="filters" type="button">Filter</button>
+        <button class="tab" data-tab="summary" type="button">Format &amp; Bereich</button>
+        <button class="tab" data-tab="output" type="button">Ausgabe</button>
       </div>
 
       <div class="tab-scroll-area">
-        <!-- TAB 1: ÜBERSICHT (Summary) -->
-        <div class="tab-content active" id="tab-summary">
-          <div class="grid-2">
-            <div class="form-group">
-              <label for="optContainer">Format / Container</label>
-              <select id="optContainer" class="select">
-                <option value="mp4">MP4 (.mp4)</option>
-                <option value="mkv">MKV (.mkv)</option>
-                <option value="webm">WebM (.webm)</option>
-              </select>
+        <!-- TAB: VIDEO (Default active for quickest workflow!) -->
+        <div class="tab-content active" id="tab-video">
+          <div class="custom-only-wrap">
+            <div class="settings-card">
+              <div class="grid-2">
+                <div class="form-group">
+                  <div class="field-label-row">
+                    <label for="optEncoder">Video-Encoder</label>
+                    <span class="orig-chip" data-orig="video_codec"></span>
+                  </div>
+                  <select id="optEncoder" class="select">
+                    <optgroup label="CPU — H.265 / HEVC (Platzsparend)">
+                      <option value="x265">H.265 (x265)</option>
+                      <option value="x265_10bit">H.265 10-Bit (x265)</option>
+                      <option value="x265_12bit">H.265 12-Bit (x265)</option>
+                    </optgroup>
+                    <optgroup label="CPU — H.264 / AVC (Maximale Kompatibilität)">
+                      <option value="x264">H.264 (x264)</option>
+                      <option value="x264_10bit">H.264 10-Bit (x264)</option>
+                    </optgroup>
+                    <optgroup label="CPU — AV1 &amp; Web / Legacy">
+                      <option value="svt_av1">AV1 (SVT-AV1)</option>
+                      <option value="svt_av1_10bit">AV1 10-Bit (SVT-AV1)</option>
+                      <option value="VP9">VP9</option>
+                      <option value="VP8">VP8</option>
+                      <option value="mpeg4">MPEG-4</option>
+                      <option value="mpeg2">MPEG-2</option>
+                    </optgroup>
+                    <optgroup label="Hardware — Intel QuickSync (QSV)">
+                      <option value="qsv_h265">H.265 (Intel QSV)</option>
+                      <option value="qsv_h264">H.264 (Intel QSV)</option>
+                      <option value="qsv_av1">AV1 (Intel QSV)</option>
+                    </optgroup>
+                    <optgroup label="Hardware — VAAPI (/dev/dri)">
+                      <option value="vaapi_h265">H.265 (VAAPI)</option>
+                      <option value="vaapi_h264">H.264 (VAAPI)</option>
+                      <option value="vaapi_av1">AV1 (VAAPI)</option>
+                    </optgroup>
+                    <optgroup label="Hardware — NVIDIA NVENC">
+                      <option value="nvenc_h265">H.265 (NVENC)</option>
+                      <option value="nvenc_h264">H.264 (NVENC)</option>
+                      <option value="nvenc_av1">AV1 (NVENC)</option>
+                    </optgroup>
+                  </select>
+                </div>
+
+                <div class="form-group">
+                  <div class="field-label-row">
+                    <label for="optPreset">Geschwindigkeit (Speed)</label>
+                  </div>
+                  <select id="optPreset" class="select">
+                    <option value="ultrafast">Ultrafast (schnellste, größte Datei)</option>
+                    <option value="superfast">Superfast</option>
+                    <option value="veryfast">Veryfast</option>
+                    <option value="faster">Faster</option>
+                    <option value="fast">Fast</option>
+                    <option value="medium" selected>Medium (Ausgewogen)</option>
+                    <option value="slow">Slow (kleinere Datei)</option>
+                    <option value="slower">Slower</option>
+                    <option value="veryslow">Veryslow</option>
+                    <option value="placebo">Placebo</option>
+                  </select>
+                </div>
+              </div>
+
+              <div class="form-group" style="margin-bottom:0.4rem;">
+                <div class="field-label-row">
+                  <div class="radio-group">
+                    <label><input type="radio" name="qualityMode" value="rf" checked /> Konstante Qualität (RF)</label>
+                    <label><input type="radio" name="qualityMode" value="bitrate" /> Ziel-Bitrate (kbps)</label>
+                  </div>
+                  <span class="orig-chip" data-orig="bitrate"></span>
+                </div>
+
+                <div id="rfControl" style="margin-top:0.45rem;">
+                  <div class="slider-header">
+                    <span>RF <strong id="rfValueLabel">24</strong></span>
+                    <span class="badge badge-info" id="rfQualityHint">Ausgewogen</span>
+                  </div>
+                  <input type="range" id="optRf" min="0" max="51" step="0.5" value="24" class="slider" />
+                  <div class="slider-scale">
+                    <span>0 (Verlustfrei)</span>
+                    <span>18–22 (HQ)</span>
+                    <span>24–28 (Kompakt)</span>
+                    <span>51 (Minimal)</span>
+                  </div>
+                </div>
+
+                <div id="bitrateControl" class="hidden" style="margin-top:0.45rem;">
+                  <div class="input-with-unit" style="margin-bottom:0.5rem;">
+                    <input type="number" id="optBitrate" class="input" value="2500" min="100" max="150000" step="100" />
+                    <span class="unit">kbps</span>
+                  </div>
+                  <div class="checkbox-row">
+                    <label class="checkbox-inline">
+                      <input type="checkbox" id="optTwoPass" />
+                      <span>2-Pass Encoding</span>
+                    </label>
+                    <label class="checkbox-inline">
+                      <input type="checkbox" id="optTurboFirstPass" checked />
+                      <span>Turbo 1. Durchlauf</span>
+                    </label>
+                  </div>
+                </div>
+              </div>
             </div>
-            <div class="form-group">
-              <label for="optEngine">Encoding-Engine</label>
-              <select id="optEngine" class="select">
-                <option value="auto">Auto (HandBrakeCLI bevorzugt)</option>
-                <option value="handbrake">HandBrakeCLI</option>
-                <option value="ffmpeg">FFmpeg</option>
-              </select>
+
+            <div class="settings-card">
+              <div class="grid-2">
+                <div class="form-group" style="margin-bottom:0;">
+                  <div class="field-label-row">
+                    <label for="optFramerate">Framerate (FPS)</label>
+                    <span class="orig-chip" data-orig="fps"></span>
+                  </div>
+                  <select id="optFramerate" class="select">
+                    <option value="same">Wie Quelle (Original behalten)</option>
+                    <option value="120">120</option>
+                    <option value="100">100</option>
+                    <option value="90">90</option>
+                    <option value="75">75</option>
+                    <option value="72">72</option>
+                    <option value="60">60</option>
+                    <option value="59.94">59.94 (NTSC)</option>
+                    <option value="50">50 (PAL)</option>
+                    <option value="48">48</option>
+                    <option value="30">30</option>
+                    <option value="29.97">29.97 (NTSC)</option>
+                    <option value="25">25 (PAL)</option>
+                    <option value="24">24</option>
+                    <option value="23.976">23.976 (NTSC Film)</option>
+                    <option value="20">20</option>
+                    <option value="15">15</option>
+                    <option value="12">12</option>
+                    <option value="10">10</option>
+                    <option value="5">5</option>
+                  </select>
+                </div>
+                <div class="form-group" style="margin-bottom:0;">
+                  <label>Framerate-Modus</label>
+                  <div class="radio-stack">
+                    <label><input type="radio" name="framerateMode" value="pfr" checked /> Spitzenframerate (PFR)</label>
+                    <label><input type="radio" name="framerateMode" value="cfr" /> Konstant (CFR)</label>
+                    <label><input type="radio" name="framerateMode" value="vfr" /> Variabel (VFR)</label>
+                  </div>
+                </div>
+              </div>
             </div>
+
+            <details class="advanced-box">
+              <summary>Erweiterte Encoder-Optionen (Tune, Profil, Level, -x)</summary>
+              <div class="advanced-body">
+                <div class="grid-3">
+                  <div class="form-group">
+                    <label for="optTune">Tune</label>
+                    <select id="optTune" class="select">
+                      <option value="none">Keine</option>
+                      <option value="film">Film</option>
+                      <option value="animation">Animation</option>
+                      <option value="grain">Körnung (Grain)</option>
+                      <option value="stillimage">Standbild</option>
+                      <option value="fastdecode">Fast Decode</option>
+                      <option value="zerolatency">Zero Latency</option>
+                      <option value="psnr">PSNR</option>
+                      <option value="ssim">SSIM</option>
+                    </select>
+                  </div>
+                  <div class="form-group">
+                    <label for="optProfile">Profil</label>
+                    <select id="optProfile" class="select">
+                      <option value="auto">Automatisch</option>
+                      <option value="baseline">Baseline</option>
+                      <option value="main">Main</option>
+                      <option value="high">High</option>
+                      <option value="high10">High 10</option>
+                      <option value="main10">Main 10</option>
+                    </select>
+                  </div>
+                  <div class="form-group">
+                    <label for="optLevel">Level</label>
+                    <select id="optLevel" class="select">
+                      <option value="auto">Automatisch</option>
+                      <option value="3.0">3.0</option>
+                      <option value="3.1">3.1</option>
+                      <option value="4.0">4.0</option>
+                      <option value="4.1">4.1</option>
+                      <option value="4.2">4.2</option>
+                      <option value="5.0">5.0</option>
+                      <option value="5.1">5.1</option>
+                      <option value="5.2">5.2</option>
+                      <option value="6.0">6.0</option>
+                      <option value="6.2">6.2</option>
+                    </select>
+                  </div>
+                </div>
+                <div class="form-group" style="margin-bottom:0;">
+                  <label for="optExtraEncoderOpts">Erweiterte Optionen (<code>-x</code> / encopts)</label>
+                  <input type="text" id="optExtraEncoderOpts" class="input" placeholder="z. B. aq-mode=3:bframes=6" />
+                </div>
+              </div>
+            </details>
           </div>
-
-          <div class="checkbox-grid">
-            <label class="checkbox-inline">
-              <input type="checkbox" id="optWebOptimized" checked />
-              <span>Web-optimiert (MP4 Faststart)</span>
-            </label>
-            <label class="checkbox-inline">
-              <input type="checkbox" id="optAlignAv" />
-              <span>A/V-Start ausrichten (<code>--align-av</code>)</span>
-            </label>
-            <label class="checkbox-inline">
-              <input type="checkbox" id="optIpodAtom" />
-              <span>iPod 5G Unterstützung</span>
-            </label>
-          </div>
-
-          <div class="section-divider">Bereich &amp; Titel (Range)</div>
-          <div class="grid-3">
-            <div class="form-group">
-              <label for="optRangeMode">Bereich</label>
-              <select id="optRangeMode" class="select">
-                <option value="all">Gesamtes Video</option>
-                <option value="chapters">Kapitel</option>
-                <option value="seconds">Sekunden</option>
-                <option value="frames">Frames</option>
-              </select>
-            </div>
-            <div class="form-group" id="rangeStartGroup">
-              <label for="optRangeStart" id="rangeStartLabel">Von</label>
-              <input type="text" id="optRangeStart" class="input" placeholder="0" disabled />
-            </div>
-            <div class="form-group" id="rangeEndGroup">
-              <label for="optRangeEnd" id="rangeEndLabel">Bis / Dauer</label>
-              <input type="text" id="optRangeEnd" class="input" placeholder="Ende" disabled />
-            </div>
-          </div>
-
-          <div class="form-group">
-            <label for="optTitleNumber">Titel-Nr. (0 = Automatisch, z. B. für DVD/ISO)</label>
-            <input type="number" id="optTitleNumber" class="input" min="0" max="99" value="0" />
-          </div>
-
-          <div class="summary-card" id="summaryCard"></div>
-
-          <details class="cli-preview-details" id="cliPreviewDetails">
-            <summary>CLI-Befehl Vorschau anzeigen</summary>
-            <pre class="code-box cli-preview-box" id="cliPreviewBox">Lade Vorschau...</pre>
-          </details>
         </div>
 
-        <!-- TAB 2: ABMESSUNGEN (Dimensions) -->
+        <!-- TAB: ABMESSUNGEN (Dimensions) -->
         <div class="tab-content" id="tab-dimensions">
           <div class="custom-only-wrap">
-            <div class="grid-2">
+            <div class="settings-card">
               <div class="form-group">
-                <label for="optResolution">Auflösungslimit</label>
+                <div class="field-label-row">
+                  <label for="optResolution">Ziel-Auflösung</label>
+                  <span class="orig-chip" data-orig="resolution"></span>
+                </div>
                 <select id="optResolution" class="select">
-                  <option value="original">Original (Kein Limit)</option>
+                  <option value="original">Original beibehalten</option>
                   <option value="4320p">8K UHD (4320p)</option>
                   <option value="2160p">4K UHD (2160p)</option>
                   <option value="1440p">QHD (1440p)</option>
@@ -252,444 +402,139 @@
                   <option value="custom">Benutzerdefiniert (Breite × Höhe)</option>
                 </select>
               </div>
-              <div class="form-group">
-                <label for="optAnamorphic">Anamorph</label>
-                <select id="optAnamorphic" class="select">
-                  <option value="auto">Automatisch</option>
-                  <option value="loose">Lose (Loose)</option>
-                  <option value="none">Aus (None)</option>
-                  <option value="custom">Benutzerdefiniert</option>
-                </select>
-              </div>
-            </div>
 
-            <div class="grid-2 hidden" id="customDimGroup">
-              <div class="form-group">
-                <label for="optCustomWidth">Max. Breite (px)</label>
-                <input type="number" id="optCustomWidth" class="input" min="64" max="7680" step="2" placeholder="1920" />
-              </div>
-              <div class="form-group">
-                <label for="optCustomHeight">Max. Höhe (px)</label>
-                <input type="number" id="optCustomHeight" class="input" min="64" max="4320" step="2" placeholder="1080" />
-              </div>
-            </div>
-
-            <div class="form-group">
-              <label class="checkbox-inline">
-                <input type="checkbox" id="optAllowUpscaling" />
-                <span>Hochskalieren erlauben (Allow Upscaling)</span>
-              </label>
-            </div>
-
-            <div class="section-divider">Drehen &amp; Spiegeln</div>
-            <div class="grid-2">
-              <div class="form-group">
-                <label for="optRotation">Drehung (Rotation)</label>
-                <select id="optRotation" class="select">
-                  <option value="0">0° (Keine)</option>
-                  <option value="90">90° im Uhrzeigersinn</option>
-                  <option value="180">180°</option>
-                  <option value="270">270° (90° gegen Uhrzeigersinn)</option>
-                </select>
-              </div>
-              <div class="form-group" style="display:flex;align-items:flex-end;padding-bottom:0.45rem;">
-                <label class="checkbox-inline">
-                  <input type="checkbox" id="optHflip" />
-                  <span>Horizontal spiegeln (Flip)</span>
-                </label>
-              </div>
-            </div>
-
-            <div class="section-divider">Beschneiden (Cropping)</div>
-            <div class="form-group">
-              <select id="optCropMode" class="select">
-                <option value="auto">Automatisch (schwarze Balken entfernen)</option>
-                <option value="none">Aus (0:0:0:0 — nichts abschneiden)</option>
-                <option value="custom">Benutzerdefiniert (Pixel)</option>
-              </select>
-            </div>
-            <div class="grid-4 hidden" id="customCropGroup">
-              <div class="form-group">
-                <label for="optCropTop">Oben</label>
-                <input type="number" id="optCropTop" class="input" min="0" max="2000" step="2" value="0" />
-              </div>
-              <div class="form-group">
-                <label for="optCropBottom">Unten</label>
-                <input type="number" id="optCropBottom" class="input" min="0" max="2000" step="2" value="0" />
-              </div>
-              <div class="form-group">
-                <label for="optCropLeft">Links</label>
-                <input type="number" id="optCropLeft" class="input" min="0" max="2000" step="2" value="0" />
-              </div>
-              <div class="form-group">
-                <label for="optCropRight">Rechts</label>
-                <input type="number" id="optCropRight" class="input" min="0" max="2000" step="2" value="0" />
-              </div>
-            </div>
-
-            <div class="section-divider">Ränder (Borders / Padding)</div>
-            <div class="form-group">
-              <select id="optPadMode" class="select">
-                <option value="none">Keine Ränder</option>
-                <option value="custom">Benutzerdefinierte Ränder (Pixel)</option>
-              </select>
-            </div>
-            <div class="grid-4 hidden" id="customPadGroup">
-              <div class="form-group">
-                <label for="optPadTop">Oben</label>
-                <input type="number" id="optPadTop" class="input" min="0" max="1000" step="2" value="0" />
-              </div>
-              <div class="form-group">
-                <label for="optPadBottom">Unten</label>
-                <input type="number" id="optPadBottom" class="input" min="0" max="1000" step="2" value="0" />
-              </div>
-              <div class="form-group">
-                <label for="optPadLeft">Links</label>
-                <input type="number" id="optPadLeft" class="input" min="0" max="1000" step="2" value="0" />
-              </div>
-              <div class="form-group">
-                <label for="optPadRight">Rechts</label>
-                <input type="number" id="optPadRight" class="input" min="0" max="1000" step="2" value="0" />
-              </div>
-            </div>
-          </div>
-        </div>
-
-        <!-- TAB 3: FILTER (Filters) -->
-        <div class="tab-content" id="tab-filters">
-          <div class="custom-only-wrap">
-            <div class="grid-2">
-              <div class="form-group">
-                <label for="optDetelecine">Detelecine</label>
-                <select id="optDetelecine" class="select">
-                  <option value="off">Aus</option>
-                  <option value="default">Standard</option>
-                </select>
-              </div>
-              <div class="form-group">
-                <label for="optCombDetect">Interlace-Erkennung (Comb Detect)</label>
-                <select id="optCombDetect" class="select">
-                  <option value="off">Aus</option>
-                  <option value="default">Standard</option>
-                </select>
-              </div>
-            </div>
-
-            <div class="grid-2">
-              <div class="form-group">
-                <label for="optDeinterlace">Deinterlace</label>
-                <select id="optDeinterlace" class="select">
-                  <option value="off">Aus</option>
-                  <option value="decomb">Decomb</option>
-                  <option value="yadif">Yadif</option>
-                  <option value="bwdif">Bwdif</option>
-                </select>
-              </div>
-              <div class="form-group">
-                <label for="optDeinterlacePreset">Deinterlace-Preset</label>
-                <select id="optDeinterlacePreset" class="select">
-                  <option value="default">Standard</option>
-                  <option value="bob">Bob (doppelte FPS)</option>
-                  <option value="skip-spatial">Skip Spatial</option>
-                  <option value="eedi2">EEDI2 (Decomb)</option>
-                  <option value="eedi2bob">EEDI2 Bob (Decomb)</option>
-                </select>
-              </div>
-            </div>
-
-            <div class="grid-3">
-              <div class="form-group">
-                <label for="optDenoise">Entrauschen (Denoise)</label>
-                <select id="optDenoise" class="select">
-                  <option value="off">Aus</option>
-                  <option value="nlmeans">NLMeans (Hochwertig)</option>
-                  <option value="hqdn3d">HQDN3D (Schnell)</option>
-                </select>
-              </div>
-              <div class="form-group">
-                <label for="optDenoisePreset">Stärke</label>
-                <select id="optDenoisePreset" class="select">
-                  <option value="ultralight">Ultraleicht</option>
-                  <option value="light" selected>Leicht</option>
-                  <option value="medium">Mittel</option>
-                  <option value="strong">Stark</option>
-                </select>
-              </div>
-              <div class="form-group">
-                <label for="optDenoiseTune">NLMeans-Tune</label>
-                <select id="optDenoiseTune" class="select">
-                  <option value="none">Keins</option>
-                  <option value="film">Film</option>
-                  <option value="grain">Körnung (Grain)</option>
-                  <option value="highmotion">Schnelle Bewegung</option>
-                  <option value="animation">Animation</option>
-                </select>
-              </div>
-            </div>
-
-            <div class="grid-2">
-              <div class="form-group">
-                <label for="optSharpen">Schärfen (Sharpen)</label>
-                <select id="optSharpen" class="select">
-                  <option value="off">Aus</option>
-                  <option value="unsharp">Unsharp</option>
-                  <option value="lapsharp">LapSharp</option>
-                </select>
-              </div>
-              <div class="form-group">
-                <label for="optSharpenPreset">Schärfe-Stärke</label>
-                <select id="optSharpenPreset" class="select">
-                  <option value="ultralight">Ultraleicht</option>
-                  <option value="light" selected>Leicht</option>
-                  <option value="medium">Mittel</option>
-                  <option value="strong">Stark</option>
-                </select>
-              </div>
-            </div>
-
-            <div class="grid-3">
-              <div class="form-group">
-                <label for="optChromaSmooth">Chroma Smooth</label>
-                <select id="optChromaSmooth" class="select">
-                  <option value="off">Aus</option>
-                  <option value="ultralight">Ultraleicht</option>
-                  <option value="light">Leicht</option>
-                  <option value="medium">Mittel</option>
-                  <option value="strong">Stark</option>
-                </select>
-              </div>
-              <div class="form-group">
-                <label for="optDeblock">Deblock</label>
-                <select id="optDeblock" class="select">
-                  <option value="off">Aus</option>
-                  <option value="ultralight">Ultraleicht</option>
-                  <option value="light">Leicht</option>
-                  <option value="medium">Mittel</option>
-                  <option value="strong">Stark</option>
-                </select>
-              </div>
-              <div class="form-group">
-                <label for="optColorspace">Farbraum</label>
-                <select id="optColorspace" class="select">
-                  <option value="off">Unverändert</option>
-                  <option value="bt709">BT.709 (HD)</option>
-                  <option value="bt2020">BT.2020 (4K/HDR)</option>
-                  <option value="bt601-6-625">BT.601 PAL</option>
-                  <option value="bt601-6-525">BT.601 NTSC</option>
-                </select>
-              </div>
-            </div>
-
-            <div class="form-group">
-              <label class="checkbox-inline">
-                <input type="checkbox" id="optGrayscale" />
-                <span>Graustufen (Schwarz-Weiß)</span>
-              </label>
-            </div>
-          </div>
-        </div>
-
-        <!-- TAB 4: VIDEO -->
-        <div class="tab-content" id="tab-video">
-          <div class="custom-only-wrap">
-            <div class="grid-2">
-              <div class="form-group">
-                <label for="optEncoder">Video-Encoder</label>
-                <select id="optEncoder" class="select">
-                  <optgroup label="CPU — H.265 / HEVC">
-                    <option value="x265">H.265 (x265)</option>
-                    <option value="x265_10bit">H.265 10-Bit (x265)</option>
-                    <option value="x265_12bit">H.265 12-Bit (x265)</option>
-                  </optgroup>
-                  <optgroup label="CPU — H.264 / AVC">
-                    <option value="x264">H.264 (x264)</option>
-                    <option value="x264_10bit">H.264 10-Bit (x264)</option>
-                  </optgroup>
-                  <optgroup label="CPU — AV1 &amp; Web / Legacy">
-                    <option value="svt_av1">AV1 (SVT-AV1)</option>
-                    <option value="svt_av1_10bit">AV1 10-Bit (SVT-AV1)</option>
-                    <option value="VP9">VP9</option>
-                    <option value="VP8">VP8</option>
-                    <option value="mpeg4">MPEG-4</option>
-                    <option value="mpeg2">MPEG-2</option>
-                  </optgroup>
-                  <optgroup label="Hardware — Intel QuickSync (QSV)">
-                    <option value="qsv_h265">H.265 (Intel QSV)</option>
-                    <option value="qsv_h264">H.264 (Intel QSV)</option>
-                    <option value="qsv_av1">AV1 (Intel QSV)</option>
-                  </optgroup>
-                  <optgroup label="Hardware — VAAPI (/dev/dri)">
-                    <option value="vaapi_h265">H.265 (VAAPI)</option>
-                    <option value="vaapi_h264">H.264 (VAAPI)</option>
-                    <option value="vaapi_av1">AV1 (VAAPI)</option>
-                  </optgroup>
-                  <optgroup label="Hardware — NVIDIA NVENC">
-                    <option value="nvenc_h265">H.265 (NVENC)</option>
-                    <option value="nvenc_h264">H.264 (NVENC)</option>
-                    <option value="nvenc_av1">AV1 (NVENC)</option>
-                  </optgroup>
-                </select>
-              </div>
-              <div class="form-group">
-                <label for="optFramerate">Framerate (FPS)</label>
-                <select id="optFramerate" class="select">
-                  <option value="same">Wie Quelle (Same as source)</option>
-                  <option value="120">120</option>
-                  <option value="100">100</option>
-                  <option value="90">90</option>
-                  <option value="75">75</option>
-                  <option value="72">72</option>
-                  <option value="60">60</option>
-                  <option value="59.94">59.94 (NTSC)</option>
-                  <option value="50">50 (PAL)</option>
-                  <option value="48">48</option>
-                  <option value="30">30</option>
-                  <option value="29.97">29.97 (NTSC)</option>
-                  <option value="25">25 (PAL)</option>
-                  <option value="24">24</option>
-                  <option value="23.976">23.976 (NTSC Film)</option>
-                  <option value="20">20</option>
-                  <option value="15">15</option>
-                  <option value="12">12</option>
-                  <option value="10">10</option>
-                  <option value="5">5</option>
-                </select>
-              </div>
-            </div>
-
-            <div class="form-group">
-              <div class="radio-group">
-                <label><input type="radio" name="framerateMode" value="pfr" checked /> Spitzenframerate (PFR, empfohlen)</label>
-                <label><input type="radio" name="framerateMode" value="cfr" /> Konstante Framerate (CFR)</label>
-                <label><input type="radio" name="framerateMode" value="vfr" /> Variabel (VFR)</label>
-              </div>
-            </div>
-
-            <div class="section-divider">Qualität</div>
-            <div class="form-group">
-              <div class="label-row">
-                <div class="radio-group">
-                  <label><input type="radio" name="qualityMode" value="rf" checked /> Konstante Qualität (RF / CQ)</label>
-                  <label><input type="radio" name="qualityMode" value="bitrate" /> Durchschn. Bitrate (kbps)</label>
+              <div class="grid-2 hidden" id="customDimGroup">
+                <div class="form-group">
+                  <label for="optCustomWidth">Max. Breite (px)</label>
+                  <input type="number" id="optCustomWidth" class="input" min="64" max="7680" step="2" placeholder="1920" />
+                </div>
+                <div class="form-group">
+                  <label for="optCustomHeight">Max. Höhe (px)</label>
+                  <input type="number" id="optCustomHeight" class="input" min="64" max="4320" step="2" placeholder="1080" />
                 </div>
               </div>
 
-              <div id="rfControl">
-                <div class="slider-header">
-                  <span>RF <strong id="rfValueLabel">24</strong></span>
-                  <span class="badge badge-info" id="rfQualityHint">Ausgewogen</span>
+              <div class="grid-2">
+                <div class="form-group" style="margin-bottom:0;">
+                  <label for="optRotation">Drehung</label>
+                  <select id="optRotation" class="select">
+                    <option value="0">0° (Keine)</option>
+                    <option value="90">90° im Uhrzeigersinn</option>
+                    <option value="180">180°</option>
+                    <option value="270">270° (90° links)</option>
+                  </select>
                 </div>
-                <input type="range" id="optRf" min="0" max="51" step="0.5" value="24" class="slider" />
-                <div class="slider-scale">
-                  <span>0 (Verlustfrei)</span>
-                  <span>18–22 (HQ)</span>
-                  <span>24–28 (Kompakt)</span>
-                  <span>51 (Minimal)</span>
-                </div>
-              </div>
-
-              <div id="bitrateControl" class="hidden">
-                <div class="input-with-unit" style="margin-bottom:0.5rem;">
-                  <input type="number" id="optBitrate" class="input" value="2500" min="100" max="150000" step="100" />
-                  <span class="unit">kbps</span>
-                </div>
-                <div class="checkbox-grid">
+                <div class="form-group" style="display:flex;align-items:flex-end;padding-bottom:0.42rem;margin-bottom:0;">
                   <label class="checkbox-inline">
-                    <input type="checkbox" id="optTwoPass" />
-                    <span>2-Pass Encoding (genauere Zielgröße)</span>
-                  </label>
-                  <label class="checkbox-inline">
-                    <input type="checkbox" id="optTurboFirstPass" checked />
-                    <span>Turbo 1. Durchlauf</span>
+                    <input type="checkbox" id="optHflip" />
+                    <span>Horizontal spiegeln</span>
                   </label>
                 </div>
               </div>
             </div>
 
-            <div class="section-divider">Encoder-Optionen</div>
-            <div class="grid-2">
-              <div class="form-group">
-                <label for="optPreset">Encoder-Voreinstellung (Speed)</label>
-                <select id="optPreset" class="select">
-                  <option value="ultrafast">Ultrafast</option>
-                  <option value="superfast">Superfast</option>
-                  <option value="veryfast">Veryfast</option>
-                  <option value="faster">Faster</option>
-                  <option value="fast">Fast</option>
-                  <option value="medium" selected>Medium</option>
-                  <option value="slow">Slow</option>
-                  <option value="slower">Slower</option>
-                  <option value="veryslow">Veryslow</option>
-                  <option value="placebo">Placebo</option>
+            <div class="settings-card">
+              <div class="form-group" style="margin-bottom:0.5rem;">
+                <label for="optCropMode">Beschneiden (Cropping)</label>
+                <select id="optCropMode" class="select">
+                  <option value="auto">Automatisch (schwarze Balken entfernen)</option>
+                  <option value="none">Aus (0:0:0:0 — Original-Bild behalten)</option>
+                  <option value="custom">Benutzerdefiniert (Pixel)</option>
                 </select>
               </div>
-              <div class="form-group">
-                <label for="optTune">Encoder-Optimierung (Tune)</label>
-                <select id="optTune" class="select">
-                  <option value="none">Keine</option>
-                  <option value="film">Film</option>
-                  <option value="animation">Animation</option>
-                  <option value="grain">Körnung (Grain)</option>
-                  <option value="stillimage">Standbild (Still Image)</option>
-                  <option value="fastdecode">Fast Decode</option>
-                  <option value="zerolatency">Zero Latency</option>
-                  <option value="psnr">PSNR</option>
-                  <option value="ssim">SSIM</option>
-                </select>
+              <div class="grid-4 hidden" id="customCropGroup">
+                <div class="form-group" style="margin-bottom:0;">
+                  <label for="optCropTop">Oben</label>
+                  <input type="number" id="optCropTop" class="input" min="0" max="2000" step="2" value="0" />
+                </div>
+                <div class="form-group" style="margin-bottom:0;">
+                  <label for="optCropBottom">Unten</label>
+                  <input type="number" id="optCropBottom" class="input" min="0" max="2000" step="2" value="0" />
+                </div>
+                <div class="form-group" style="margin-bottom:0;">
+                  <label for="optCropLeft">Links</label>
+                  <input type="number" id="optCropLeft" class="input" min="0" max="2000" step="2" value="0" />
+                </div>
+                <div class="form-group" style="margin-bottom:0;">
+                  <label for="optCropRight">Rechts</label>
+                  <input type="number" id="optCropRight" class="input" min="0" max="2000" step="2" value="0" />
+                </div>
               </div>
             </div>
 
-            <div class="grid-2">
-              <div class="form-group">
-                <label for="optProfile">Encoder-Profil</label>
-                <select id="optProfile" class="select">
-                  <option value="auto">Automatisch</option>
-                  <option value="baseline">Baseline</option>
-                  <option value="main">Main</option>
-                  <option value="high">High</option>
-                  <option value="high10">High 10</option>
-                  <option value="main10">Main 10</option>
-                </select>
-              </div>
-              <div class="form-group">
-                <label for="optLevel">Encoder-Level</label>
-                <select id="optLevel" class="select">
-                  <option value="auto">Automatisch</option>
-                  <option value="3.0">3.0</option>
-                  <option value="3.1">3.1</option>
-                  <option value="4.0">4.0</option>
-                  <option value="4.1">4.1</option>
-                  <option value="4.2">4.2</option>
-                  <option value="5.0">5.0</option>
-                  <option value="5.1">5.1</option>
-                  <option value="5.2">5.2</option>
-                  <option value="6.0">6.0</option>
-                  <option value="6.2">6.2</option>
-                </select>
-              </div>
-            </div>
+            <details class="advanced-box">
+              <summary>Anamorph, Hochskalieren &amp; Ränder (Padding)</summary>
+              <div class="advanced-body">
+                <div class="grid-2">
+                  <div class="form-group">
+                    <label for="optAnamorphic">Anamorph</label>
+                    <select id="optAnamorphic" class="select">
+                      <option value="auto">Automatisch</option>
+                      <option value="loose">Lose (Loose)</option>
+                      <option value="none">Aus (None)</option>
+                      <option value="custom">Benutzerdefiniert</option>
+                    </select>
+                  </div>
+                  <div class="form-group" style="display:flex;align-items:flex-end;padding-bottom:0.42rem;">
+                    <label class="checkbox-inline">
+                      <input type="checkbox" id="optAllowUpscaling" />
+                      <span>Hochskalieren erlauben</span>
+                    </label>
+                  </div>
+                </div>
 
-            <div class="form-group">
-              <label for="optExtraEncoderOpts">Erweiterte Optionen (<code>-x</code> / encopts)</label>
-              <input type="text" id="optExtraEncoderOpts" class="input" placeholder="z. B. aq-mode=3:bframes=6:ref=4" />
-            </div>
+                <div class="form-group">
+                  <label for="optPadMode">Ränder (Borders / Padding)</label>
+                  <select id="optPadMode" class="select">
+                    <option value="none">Keine Ränder</option>
+                    <option value="custom">Benutzerdefinierte Ränder (Pixel)</option>
+                  </select>
+                </div>
+                <div class="grid-4 hidden" id="customPadGroup">
+                  <div class="form-group" style="margin-bottom:0;">
+                    <label for="optPadTop">Oben</label>
+                    <input type="number" id="optPadTop" class="input" min="0" max="1000" step="2" value="0" />
+                  </div>
+                  <div class="form-group" style="margin-bottom:0;">
+                    <label for="optPadBottom">Unten</label>
+                    <input type="number" id="optPadBottom" class="input" min="0" max="1000" step="2" value="0" />
+                  </div>
+                  <div class="form-group" style="margin-bottom:0;">
+                    <label for="optPadLeft">Links</label>
+                    <input type="number" id="optPadLeft" class="input" min="0" max="1000" step="2" value="0" />
+                  </div>
+                  <div class="form-group" style="margin-bottom:0;">
+                    <label for="optPadRight">Rechts</label>
+                    <input type="number" id="optPadRight" class="input" min="0" max="1000" step="2" value="0" />
+                  </div>
+                </div>
+              </div>
+            </details>
           </div>
         </div>
 
-        <!-- TAB 5: AUDIO -->
+        <!-- TAB: AUDIO -->
         <div class="tab-content" id="tab-audio">
           <div class="custom-only-wrap">
+            <!-- Original Audio Tracks Info Box -->
+            <div class="source-tracks-box" id="origAudioBox">
+              <div class="source-tracks-header">
+                <span>Original-Tonspuren der Quelle</span>
+                <button class="btn btn-secondary btn-xs hidden" id="btnLoadAudioTracks" type="button">🎵 In Spur-Tabelle übernehmen</button>
+              </div>
+              <div class="source-tracks-list" id="origAudioList">Noch kein Video ausgewählt.</div>
+            </div>
+
             <div class="audio-mode-bar">
               <label class="checkbox-inline">
                 <input type="checkbox" id="useMultiAudioToggle" />
-                <span><strong>Spur-Tabelle nutzen</strong> (wie im HandBrake Audio-Tab)</span>
+                <span><strong>Spur-Tabelle nutzen</strong> (einzelne Spuren wie in HandBrake)</span>
               </label>
               <button class="btn btn-secondary btn-xs hidden" id="btnAddAudioTrack" type="button">+ Tonspur</button>
             </div>
 
-            <!-- Simple/Global Audio Mode -->
             <div id="simpleAudioSection">
-              <div class="grid-2">
+              <div class="settings-card">
                 <div class="form-group">
                   <label for="optAudioMode">Audio-Codec &amp; Bitrate</label>
                   <select id="optAudioMode" class="select">
@@ -700,151 +545,386 @@
                     <option value="copy">Original behalten (Passthrough / Copy)</option>
                   </select>
                 </div>
+                <label class="checkbox-inline">
+                  <input type="checkbox" id="optAllAudio" />
+                  <span>Alle Tonspuren behalten (z. B. Deutsch + Englisch)</span>
+                </label>
+              </div>
+
+              <details class="advanced-box">
+                <summary>Mixdown, Samplerate, Verstärkung (dB) &amp; DRC</summary>
+                <div class="advanced-body">
+                  <div class="grid-2">
+                    <div class="form-group">
+                      <label for="optAudioMixdown">Mixdown</label>
+                      <select id="optAudioMixdown" class="select">
+                        <option value="stereo">Stereo</option>
+                        <option value="mono">Mono</option>
+                        <option value="dpl2">Dolby Pro Logic II</option>
+                        <option value="5point1">5.1 Kanäle</option>
+                        <option value="6point1">6.1 Kanäle</option>
+                        <option value="7point1">7.1 Kanäle</option>
+                        <option value="auto">Automatisch</option>
+                      </select>
+                    </div>
+                    <div class="form-group">
+                      <label for="optAudioSamplerate">Samplerate (kHz)</label>
+                      <select id="optAudioSamplerate" class="select">
+                        <option value="auto">Automatisch</option>
+                        <option value="48">48 kHz</option>
+                        <option value="44.1">44.1 kHz</option>
+                        <option value="32">32 kHz</option>
+                        <option value="24">24 kHz</option>
+                        <option value="22.05">22.05 kHz</option>
+                      </select>
+                    </div>
+                  </div>
+                  <div class="grid-2">
+                    <div class="form-group" style="margin-bottom:0;">
+                      <label for="optAudioGain">Verstärkung (dB)</label>
+                      <input type="number" id="optAudioGain" class="input" min="-20" max="20" step="1" value="0" />
+                    </div>
+                    <div class="form-group" style="margin-bottom:0;">
+                      <label for="optAudioDrc">DRC (0.0 – 4.0)</label>
+                      <input type="number" id="optAudioDrc" class="input" min="0" max="4" step="0.1" value="0" />
+                    </div>
+                  </div>
+                </div>
+              </details>
+            </div>
+
+            <div id="multiAudioSection" class="hidden">
+              <div id="audioTracksContainer" class="audio-tracks-list"></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- TAB: UNTERTITEL (Subtitles) -->
+        <div class="tab-content" id="tab-subtitles">
+          <div class="custom-only-wrap">
+            <!-- Original Subtitles Info Box -->
+            <div class="source-tracks-box">
+              <div class="source-tracks-header">
+                <span>Original-Untertitel der Quelle</span>
+              </div>
+              <div class="source-tracks-list" id="origSubsList">Noch kein Video ausgewählt.</div>
+            </div>
+
+            <div class="settings-card">
+              <div class="form-group">
+                <label for="optSubtitleMode">Untertitel-Modus</label>
+                <select id="optSubtitleMode" class="select">
+                  <option value="none">Keine Untertitel</option>
+                  <option value="scan">Foreign Audio Scan (erzwungene Untertitel)</option>
+                  <option value="all">Alle Untertitel behalten (empfohlen bei MKV)</option>
+                  <option value="custom">Bestimmte Untertitel-Spuren auswählen</option>
+                </select>
+              </div>
+
+              <div class="grid-2 hidden" id="customSubGroup">
                 <div class="form-group">
-                  <label for="optAudioMixdown">Mixdown</label>
-                  <select id="optAudioMixdown" class="select">
-                    <option value="stereo">Stereo</option>
-                    <option value="mono">Mono</option>
-                    <option value="dpl2">Dolby Pro Logic II</option>
-                    <option value="5point1">5.1 Kanäle</option>
-                    <option value="6point1">6.1 Kanäle</option>
-                    <option value="7point1">7.1 Kanäle</option>
-                    <option value="auto">Automatisch</option>
+                  <label for="optSubtitleTracks">Spuren (Komma-getrennt)</label>
+                  <input type="text" id="optSubtitleTracks" class="input" placeholder="z. B. 1,2" />
+                </div>
+                <div class="form-group">
+                  <label for="optSubtitleBurnTrack">Einbrennen Spur-Nr. (optional)</label>
+                  <input type="number" id="optSubtitleBurnTrack" class="input" min="1" max="99" placeholder="z. B. 1" />
+                </div>
+              </div>
+
+              <div class="checkbox-row" id="subFlagsGroup">
+                <label class="checkbox-inline">
+                  <input type="checkbox" id="optSubtitleForced" />
+                  <span>Nur erzwungene (Forced Only)</span>
+                </label>
+                <label class="checkbox-inline">
+                  <input type="checkbox" id="optSubtitleBurned" />
+                  <span>Einbrennen (Burn-In)</span>
+                </label>
+              </div>
+            </div>
+
+            <details class="advanced-box">
+              <summary>Externe Untertiteldatei einbinden (SRT / ASS vom Server)</summary>
+              <div class="advanced-body">
+                <div class="grid-2">
+                  <div class="form-group" style="margin-bottom:0;">
+                    <label for="optExternalSrt">Pfad relativ zu MEDIA_ROOT</label>
+                    <input type="text" id="optExternalSrt" class="input" placeholder="z. B. filme/untertitel.srt" />
+                  </div>
+                  <div class="form-group" style="margin-bottom:0;">
+                    <label for="optExternalSrtLang">Sprachcode (ISO 639-2)</label>
+                    <input type="text" id="optExternalSrtLang" class="input" value="deu" placeholder="deu / eng" />
+                  </div>
+                </div>
+              </div>
+            </details>
+          </div>
+        </div>
+
+        <!-- TAB: FILTER (Filters) -->
+        <div class="tab-content" id="tab-filters">
+          <div class="custom-only-wrap">
+            <div class="settings-card">
+              <div class="grid-2">
+                <div class="form-group">
+                  <label for="optDeinterlace">Deinterlace</label>
+                  <select id="optDeinterlace" class="select">
+                    <option value="off">Aus</option>
+                    <option value="decomb">Decomb</option>
+                    <option value="yadif">Yadif</option>
+                    <option value="bwdif">Bwdif</option>
+                  </select>
+                </div>
+                <div class="form-group">
+                  <label for="optDeinterlacePreset">Deinterlace-Preset</label>
+                  <select id="optDeinterlacePreset" class="select">
+                    <option value="default">Standard</option>
+                    <option value="bob">Bob (doppelte FPS)</option>
+                    <option value="skip-spatial">Skip Spatial</option>
+                    <option value="eedi2">EEDI2 (Decomb)</option>
+                    <option value="eedi2bob">EEDI2 Bob (Decomb)</option>
                   </select>
                 </div>
               </div>
 
               <div class="grid-3">
                 <div class="form-group">
-                  <label for="optAudioSamplerate">Samplerate (kHz)</label>
-                  <select id="optAudioSamplerate" class="select">
-                    <option value="auto">Automatisch</option>
-                    <option value="48">48 kHz</option>
-                    <option value="44.1">44.1 kHz</option>
-                    <option value="32">32 kHz</option>
-                    <option value="24">24 kHz</option>
-                    <option value="22.05">22.05 kHz</option>
+                  <label for="optDenoise">Entrauschen</label>
+                  <select id="optDenoise" class="select">
+                    <option value="off">Aus</option>
+                    <option value="nlmeans">NLMeans (HQ)</option>
+                    <option value="hqdn3d">HQDN3D (Schnell)</option>
                   </select>
                 </div>
                 <div class="form-group">
-                  <label for="optAudioGain">Verstärkung (dB)</label>
-                  <input type="number" id="optAudioGain" class="input" min="-20" max="20" step="1" value="0" />
+                  <label for="optDenoisePreset">Stärke</label>
+                  <select id="optDenoisePreset" class="select">
+                    <option value="ultralight">Ultraleicht</option>
+                    <option value="light" selected>Leicht</option>
+                    <option value="medium">Mittel</option>
+                    <option value="strong">Stark</option>
+                  </select>
                 </div>
                 <div class="form-group">
-                  <label for="optAudioDrc">DRC (0.0 – 4.0)</label>
-                  <input type="number" id="optAudioDrc" class="input" min="0" max="4" step="0.1" value="0" />
+                  <label for="optDenoiseTune">NLMeans-Tune</label>
+                  <select id="optDenoiseTune" class="select">
+                    <option value="none">Keins</option>
+                    <option value="film">Film</option>
+                    <option value="grain">Körnung</option>
+                    <option value="highmotion">Schnelle Bewegung</option>
+                    <option value="animation">Animation</option>
+                  </select>
                 </div>
               </div>
 
-              <div class="form-group">
-                <label class="checkbox-inline">
-                  <input type="checkbox" id="optAllAudio" />
-                  <span>Alle Tonspuren behalten (z. B. Deutsch + Englisch)</span>
-                </label>
+              <div class="grid-2">
+                <div class="form-group" style="margin-bottom:0;">
+                  <label for="optSharpen">Schärfen</label>
+                  <select id="optSharpen" class="select">
+                    <option value="off">Aus</option>
+                    <option value="unsharp">Unsharp</option>
+                    <option value="lapsharp">LapSharp</option>
+                  </select>
+                </div>
+                <div class="form-group" style="margin-bottom:0;">
+                  <label for="optSharpenPreset">Schärfe-Stärke</label>
+                  <select id="optSharpenPreset" class="select">
+                    <option value="ultralight">Ultraleicht</option>
+                    <option value="light" selected>Leicht</option>
+                    <option value="medium">Mittel</option>
+                    <option value="strong">Stark</option>
+                  </select>
+                </div>
               </div>
             </div>
 
-            <!-- Multi-Track Audio Table -->
-            <div id="multiAudioSection" class="hidden">
-              <div id="audioTracksContainer" class="audio-tracks-list"></div>
-              <small class="hint">Tipp: Klicke links beim Video auf <strong>ℹ</strong> und dann auf <strong>🎵 Spuren übernehmen</strong>, um alle echten Tonspuren der Datei automatisch zu laden.</small>
-            </div>
+            <details class="advanced-box">
+              <summary>Weitere Filter (Detelecine, Comb Detect, Deblock, Farbraum, Graustufen)</summary>
+              <div class="advanced-body">
+                <div class="grid-2">
+                  <div class="form-group">
+                    <label for="optDetelecine">Detelecine</label>
+                    <select id="optDetelecine" class="select">
+                      <option value="off">Aus</option>
+                      <option value="default">Standard</option>
+                    </select>
+                  </div>
+                  <div class="form-group">
+                    <label for="optCombDetect">Interlace-Erkennung</label>
+                    <select id="optCombDetect" class="select">
+                      <option value="off">Aus</option>
+                      <option value="default">Standard</option>
+                    </select>
+                  </div>
+                </div>
+                <div class="grid-3">
+                  <div class="form-group">
+                    <label for="optChromaSmooth">Chroma Smooth</label>
+                    <select id="optChromaSmooth" class="select">
+                      <option value="off">Aus</option>
+                      <option value="ultralight">Ultraleicht</option>
+                      <option value="light">Leicht</option>
+                      <option value="medium">Mittel</option>
+                      <option value="strong">Stark</option>
+                    </select>
+                  </div>
+                  <div class="form-group">
+                    <label for="optDeblock">Deblock</label>
+                    <select id="optDeblock" class="select">
+                      <option value="off">Aus</option>
+                      <option value="ultralight">Ultraleicht</option>
+                      <option value="light">Leicht</option>
+                      <option value="medium">Mittel</option>
+                      <option value="strong">Stark</option>
+                    </select>
+                  </div>
+                  <div class="form-group">
+                    <label for="optColorspace">Farbraum</label>
+                    <select id="optColorspace" class="select">
+                      <option value="off">Unverändert</option>
+                      <option value="bt709">BT.709 (HD)</option>
+                      <option value="bt2020">BT.2020 (4K/HDR)</option>
+                      <option value="bt601-6-625">BT.601 PAL</option>
+                      <option value="bt601-6-525">BT.601 NTSC</option>
+                    </select>
+                  </div>
+                </div>
+                <label class="checkbox-inline">
+                  <input type="checkbox" id="optGrayscale" />
+                  <span>Graustufen (Schwarz-Weiß)</span>
+                </label>
+              </div>
+            </details>
           </div>
         </div>
 
-        <!-- TAB 6: UNTERTITEL (Subtitles) -->
-        <div class="tab-content" id="tab-subtitles">
-          <div class="custom-only-wrap">
+        <!-- TAB: FORMAT & BEREICH (Summary) -->
+        <div class="tab-content" id="tab-summary">
+          <div class="settings-card">
+            <div class="grid-2">
+              <div class="form-group">
+                <div class="field-label-row">
+                  <label for="optContainer">Container-Format</label>
+                  <span class="orig-chip" data-orig="container"></span>
+                </div>
+                <select id="optContainer" class="select">
+                  <option value="mp4">MP4 (.mp4)</option>
+                  <option value="mkv">MKV (.mkv)</option>
+                  <option value="webm">WebM (.webm)</option>
+                </select>
+              </div>
+              <div class="form-group">
+                <label for="optEngine">Encoding-Engine</label>
+                <select id="optEngine" class="select">
+                  <option value="auto">Auto (HandBrakeCLI bevorzugt)</option>
+                  <option value="handbrake">HandBrakeCLI</option>
+                  <option value="ffmpeg">FFmpeg</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="checkbox-row">
+              <label class="checkbox-inline">
+                <input type="checkbox" id="optWebOptimized" checked />
+                <span>Web-optimiert (MP4 Faststart)</span>
+              </label>
+              <label class="checkbox-inline">
+                <input type="checkbox" id="optAlignAv" />
+                <span>A/V-Start ausrichten</span>
+              </label>
+              <label class="checkbox-inline">
+                <input type="checkbox" id="optIpodAtom" />
+                <span>iPod 5G</span>
+              </label>
+            </div>
+          </div>
+
+          <details class="advanced-box">
+            <summary>Bereich &amp; Titel schneiden (Kapitel / Sekunden / Frames)</summary>
+            <div class="advanced-body">
+              <div class="grid-3">
+                <div class="form-group">
+                  <div class="field-label-row">
+                    <label for="optRangeMode">Bereich</label>
+                    <span class="orig-chip" data-orig="duration"></span>
+                  </div>
+                  <select id="optRangeMode" class="select">
+                    <option value="all">Gesamtes Video</option>
+                    <option value="chapters">Kapitel</option>
+                    <option value="seconds">Sekunden</option>
+                    <option value="frames">Frames</option>
+                  </select>
+                </div>
+                <div class="form-group">
+                  <label for="optRangeStart" id="rangeStartLabel">Von</label>
+                  <input type="text" id="optRangeStart" class="input" placeholder="0" disabled />
+                </div>
+                <div class="form-group">
+                  <label for="optRangeEnd" id="rangeEndLabel">Bis / Dauer</label>
+                  <input type="text" id="optRangeEnd" class="input" placeholder="Ende" disabled />
+                </div>
+              </div>
+              <div class="form-group" style="margin-bottom:0;">
+                <label for="optTitleNumber">Titel-Nr. (0 = Automatisch, z. B. DVD/ISO)</label>
+                <input type="number" id="optTitleNumber" class="input" min="0" max="99" value="0" />
+              </div>
+            </div>
+          </details>
+
+          <details class="advanced-box" style="margin-top:0.65rem;">
+            <summary>Generierter CLI-Befehl (Vorschau)</summary>
+            <div class="advanced-body">
+              <pre class="code-box cli-preview-box" id="cliPreviewBox">Lade Vorschau...</pre>
+            </div>
+          </details>
+        </div>
+
+        <!-- TAB: AUSGABE & KAPITEL (Output) -->
+        <div class="tab-content" id="tab-output">
+          <div class="settings-card">
             <div class="form-group">
-              <label for="optSubtitleMode">Untertitel-Modus</label>
-              <select id="optSubtitleMode" class="select">
-                <option value="none">Keine Untertitel</option>
-                <option value="scan">Foreign Audio Scan (erzwungene Untertitel)</option>
-                <option value="all">Alle Untertitel behalten (empfohlen bei MKV)</option>
-                <option value="custom">Bestimmte Untertitel-Spuren auswählen</option>
+              <div class="field-label-row">
+                <label for="optOutputMode">Speicherort auf dem Server</label>
+                <span class="orig-chip" data-orig="chapters"></span>
+              </div>
+              <select id="optOutputMode" class="select">
+                <option value="alongside">Neben Originaldatei speichern (mit Suffix)</option>
+                <option value="output_dir">In separatem Ausgabeordner speichern</option>
+                <option value="replace">Originaldatei sicher ersetzen (nach Erfolg)</option>
               </select>
             </div>
 
-            <div class="grid-2 hidden" id="customSubGroup">
-              <div class="form-group">
-                <label for="optSubtitleTracks">Spuren (Komma-getrennt)</label>
-                <input type="text" id="optSubtitleTracks" class="input" placeholder="z. B. 1,2" />
-              </div>
-              <div class="form-group">
-                <label for="optSubtitleBurnTrack">Einbrennen Spur-Nr. (optional)</label>
-                <input type="number" id="optSubtitleBurnTrack" class="input" min="1" max="99" placeholder="z. B. 1" />
-              </div>
+            <div class="alert-warn hidden" id="replaceWarning">
+              ⚠ Die Originaldatei wird erst ersetzt, nachdem die neue Datei fehlerfrei fertiggestellt wurde.
             </div>
 
-            <div class="checkbox-grid" id="subFlagsGroup" style="margin-bottom:0.85rem;">
+            <div class="form-group" id="suffixGroup">
+              <label for="optSuffix">Dateinamen-Suffix</label>
+              <input type="text" id="optSuffix" class="input" value="_compressed" placeholder="_compressed" />
+              <small class="hint">Beispiel: <code>urlaub.mkv</code> → <code>urlaub_compressed.mp4</code></small>
+            </div>
+
+            <div class="form-group hidden" id="outputDirGroup">
+              <label for="optOutputDir">Ausgabeordner auf dem Server</label>
+              <input type="text" id="optOutputDir" class="input" placeholder="/media/compressed" />
+              <small class="hint">Unterordner-Struktur wird automatisch beibehalten.</small>
+            </div>
+
+            <div class="checkbox-grid" style="margin-bottom:0;">
               <label class="checkbox-inline">
-                <input type="checkbox" id="optSubtitleForced" />
-                <span>Nur erzwungene (Forced Only)</span>
+                <input type="checkbox" id="optIncludeChapters" checked />
+                <span>Kapitelmarken behalten / erstellen (<code>--markers</code>)</span>
               </label>
               <label class="checkbox-inline">
-                <input type="checkbox" id="optSubtitleBurned" />
-                <span>In Video einbrennen (Burn-In)</span>
+                <input type="checkbox" id="optSkipLarger" checked />
+                <span>Überspringen, falls Ergebnis größer als Original ist</span>
+              </label>
+              <label class="checkbox-inline">
+                <input type="checkbox" id="optPreserveTimestamps" />
+                <span>Original-Änderungsdatum der Datei beibehalten</span>
               </label>
             </div>
-
-            <div class="section-divider">Externe Untertiteldatei (SRT / ASS vom Server)</div>
-            <div class="grid-2">
-              <div class="form-group">
-                <label for="optExternalSrt">Pfad relativ zu MEDIA_ROOT</label>
-                <input type="text" id="optExternalSrt" class="input" placeholder="z. B. filme/untertitel.srt" />
-              </div>
-              <div class="form-group">
-                <label for="optExternalSrtLang">Sprachcode (ISO 639-2)</label>
-                <input type="text" id="optExternalSrtLang" class="input" value="deu" placeholder="deu / eng" />
-              </div>
-            </div>
-          </div>
-        </div>
-
-        <!-- TAB 7: KAPITEL & AUSGABE (Chapters & Output) -->
-        <div class="tab-content" id="tab-output">
-          <div class="form-group">
-            <label class="checkbox-inline">
-              <input type="checkbox" id="optIncludeChapters" checked />
-              <span>Kapitelmarken behalten / erstellen (<code>--markers</code>)</span>
-            </label>
-          </div>
-
-          <div class="section-divider">Ausgabe auf dem Server</div>
-          <div class="form-group">
-            <label for="optOutputMode">Speicherort der Ausgabedatei</label>
-            <select id="optOutputMode" class="select">
-              <option value="alongside">Neben Originaldatei speichern (mit Suffix)</option>
-              <option value="output_dir">In separatem Ausgabeordner speichern</option>
-              <option value="replace">Originaldatei sicher ersetzen (nach Erfolg)</option>
-            </select>
-          </div>
-
-          <div class="alert-warn hidden" id="replaceWarning">
-            ⚠ Die Originaldatei wird erst ersetzt, nachdem die neue Datei fehlerfrei fertiggestellt wurde.
-          </div>
-
-          <div class="form-group" id="suffixGroup">
-            <label for="optSuffix">Dateinamen-Suffix</label>
-            <input type="text" id="optSuffix" class="input" value="_compressed" placeholder="_compressed" />
-            <small class="hint">Beispiel: <code>urlaub.mkv</code> → <code>urlaub_compressed.mp4</code></small>
-          </div>
-
-          <div class="form-group hidden" id="outputDirGroup">
-            <label for="optOutputDir">Ausgabeordner auf dem Server</label>
-            <input type="text" id="optOutputDir" class="input" placeholder="/media/compressed" />
-            <small class="hint">Unterordner-Struktur wird automatisch beibehalten.</small>
-          </div>
-
-          <div class="checkbox-grid">
-            <label class="checkbox-inline">
-              <input type="checkbox" id="optSkipLarger" checked />
-              <span>Überspringen, falls Ergebnis größer als Original ist</span>
-            </label>
-            <label class="checkbox-inline">
-              <input type="checkbox" id="optPreserveTimestamps" />
-              <span>Original-Änderungsdatum der Datei beibehalten</span>
-            </label>
           </div>
         </div>
       </div>
@@ -856,11 +936,14 @@
       </div>
     </section>
 
-    <!-- Bottom Section: Queue & History -->
+    <!-- STEP 3: Queue & History -->
     <section class="panel queue-panel">
       <div class="panel-header">
         <div class="queue-title-row">
-          <h2>Warteschlange &amp; Verlauf</h2>
+          <div class="step-heading">
+            <span class="step-num">3</span>
+            <h2>Warteschlange &amp; Verlauf</h2>
+          </div>
           <span class="live-indicator" id="sseStatus" title="Live-Verbindung zum Server">
             <span class="dot dot-ok"></span> Live
           </span>
@@ -878,7 +961,7 @@
       </div>
 
       <div class="queue-list" id="queueList">
-        <div class="empty-state">Noch keine Kompressions-Jobs. Wähle links Videos vom Server aus.</div>
+        <div class="empty-state">Noch keine Kompressions-Jobs. Wähle oben links Videos vom Server aus.</div>
       </div>
     </section>
   </main>

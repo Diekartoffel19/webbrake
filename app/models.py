@@ -227,6 +227,12 @@ class ScanFolderRequest(BaseModel):
     recursive: bool = True
 
 
+class BatchProbeRequest(BaseModel):
+    """Probe metadata for multiple visible video files in one request."""
+
+    paths: list[str] = Field(default_factory=list, max_length=50)
+
+
 class SettingsUpdateRequest(BaseModel):
     """Update persistent server settings."""
 
