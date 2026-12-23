@@ -1,0 +1,19 @@
+services:
+  webbrake:
+    build: .
+    container_name: webbrake
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    environment:
+      - MEDIA_ROOT=/media
+      - OUTPUT_ROOT=/media/compressed
+      - MAX_CONCURRENT_JOBS=1
+      - DEFAULT_ENGINE=auto
+    volumes:
+      # Passe den linken Pfad an deinen Video-Ordner auf dem Server/LXC an:
+      - /mnt/videos:/media
+      - ./data:/app/data
+    # Optional für Intel QuickSync / AMD VAAPI Hardware-Transcoding:
+    # devices:
+    #   - /dev/dri:/dev/dri

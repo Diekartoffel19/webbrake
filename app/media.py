@@ -1,0 +1,445 @@
+"""Server filesystem browser, path safety, ffprobe inspection, and thumbnail generation."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import platform
+import shutil
+import subprocess
+import threading
+from pathlib import Path
+from typing import Any
+
+from app.config import config
+
+VIDEO_EXTENSIONS: frozenset[str] = frozenset(
+    {
+        ".mp4",
+        ".mkv",
+        ".avi",
+        ".mov",
+        ".wmv",
+        ".flv",
+        ".webm",
+        ".m4v",
+        ".mpg",
+        ".mpeg",
+        ".ts",
+        ".m2ts",
+        ".vob",
+        ".3gp",
+        ".ogv",
+    }
+)
+
+_PROBE_CACHE_LOCK = threading.Lock()
+_PROBE_CACHE: dict[tuple[str, int, int], dict[str, Any]] = {}
+_PROBE_CACHE_MAX = 2000
+
+
+def is_video_file(path: Path) -> bool:
+    """Return True if path has a recognized video extension."""
+    return path.suffix.lower() in VIDEO_EXTENSIONS
+
+
+def resolve_safe_path(user_path: str | None = None, *, base: Path | None = None) -> Path:
+    """Resolve a user-supplied path safely within the configured media_root."""
+    root = (base or config.media_root).resolve()
+    if not user_path or user_path.strip() in ("", ".", "/"):
+        return root
+
+    raw = user_path.strip()
+    candidate = Path(raw)
+    if candidate.is_absolute():
+        resolved = candidate.resolve()
+    else:
+        # Strip leading slashes so relative subpaths resolve cleanly under root
+        cleaned = raw.lstrip("/\\")
+        resolved = (root / cleaned).resolve()
+
+    try:
+        resolved.relative_to(root)
+    except ValueError as exc:
+        raise PermissionError(
+            f"Zugriff verweigert: Pfad liegt außerhalb von MEDIA_ROOT ({root})"
+        ) from exc
+
+    return resolved
+
+
+def to_relative_media_path(path: Path) -> str:
+    """Return a forward-slash path relative to config.media_root."""
+    root = config.media_root.resolve()
+    resolved = path.resolve()
+    rel = resolved.relative_to(root)
+    rel_str = rel.as_posix()
+    return "" if rel_str == "." else rel_str
+
+
+def list_directory(rel_path: str = "", *, videos_only: bool = True) -> dict[str, Any]:
+    """List folders and files inside a directory under MEDIA_ROOT."""
+    target = resolve_safe_path(rel_path)
+    if not target.exists():
+        raise FileNotFoundError(f"Ordner nicht gefunden: {rel_path}")
+    if not target.is_dir():
+        raise NotADirectoryError(f"Kein Verzeichnis: {rel_path}")
+
+    root = config.media_root.resolve()
+    entries_dirs: list[dict[str, Any]] = []
+    entries_files: list[dict[str, Any]] = []
+
+    try:
+        items = list(target.iterdir())
+    except PermissionError as exc:
+        raise PermissionError(f"Keine Leserechte für {target}") from exc
+
+    for item in items:
+        if item.name.startswith("."):
+            continue
+        try:
+            # Skip symlinks that escape media_root
+            resolved_item = item.resolve()
+            resolved_item.relative_to(root)
+            stat = item.stat()
+        except (OSError, ValueError):
+            continue
+
+        item_rel = to_relative_media_path(resolved_item)
+        if item.is_dir():
+            entries_dirs.append(
+                {
+                    "name": item.name,
+                    "path": item_rel,
+                    "is_dir": True,
+                    "size": 0,
+                    "mtime": stat.st_mtime,
+                    "is_video": False,
+                }
+            )
+        elif item.is_file():
+            video = is_video_file(item)
+            if videos_only and not video:
+                continue
+            entries_files.append(
+                {
+                    "name": item.name,
+                    "path": item_rel,
+                    "is_dir": False,
+                    "size": stat.st_size,
+                    "mtime": stat.st_mtime,
+                    "is_video": video,
+                    "extension": item.suffix.lower().lstrip("."),
+                }
+            )
+
+    entries_dirs.sort(key=lambda x: x["name"].lower())
+    entries_files.sort(key=lambda x: x["name"].lower())
+
+    current_rel = to_relative_media_path(target)
+    breadcrumbs: list[dict[str, str]] = [{"name": root.name or str(root), "path": ""}]
+    if current_rel:
+        acc: list[str] = []
+        for part in current_rel.split("/"):
+            acc.append(part)
+            breadcrumbs.append({"name": part, "path": "/".join(acc)})
+
+    parent_rel = None
+    if target != root:
+        parent_rel = to_relative_media_path(target.parent)
+
+    return {
+        "media_root": str(root),
+        "current_path": current_rel,
+        "parent_path": parent_rel,
+        "breadcrumbs": breadcrumbs,
+        "items": entries_dirs + entries_files,
+        "video_count": sum(1 for f in entries_files if f["is_video"]),
+        "total_video_bytes": sum(f["size"] for f in entries_files if f["is_video"]),
+    }
+
+
+def scan_folder_videos(rel_path: str = "", *, recursive: bool = True, limit: int = 500) -> list[dict[str, Any]]:
+    """Collect all video files inside a folder (optionally recursively)."""
+    target = resolve_safe_path(rel_path)
+    if not target.exists() or not target.is_dir():
+        raise FileNotFoundError(f"Ordner nicht gefunden: {rel_path}")
+
+    root = config.media_root.resolve()
+    results: list[dict[str, Any]] = []
+
+    iterator = target.rglob("*") if recursive else target.iterdir()
+    for item in iterator:
+        if len(results) >= limit:
+            break
+        if item.name.startswith(".") or not item.is_file() or not is_video_file(item):
+            continue
+        try:
+            resolved = item.resolve()
+            resolved.relative_to(root)
+            stat = item.stat()
+        except (OSError, ValueError):
+            continue
+        results.append(
+            {
+                "name": item.name,
+                "path": to_relative_media_path(resolved),
+                "size": stat.st_size,
+                "mtime": stat.st_mtime,
+                "extension": item.suffix.lower().lstrip("."),
+            }
+        )
+
+    results.sort(key=lambda x: x["path"].lower())
+    return results
+
+
+def find_ffprobe() -> str | None:
+    if config.ffprobe_bin and Path(config.ffprobe_bin).exists():
+        return config.ffprobe_bin
+    found = shutil.which("ffprobe")
+    if found:
+        return found
+    ffmpeg = find_ffmpeg()
+    if ffmpeg:
+        sibling = Path(ffmpeg).with_name("ffprobe.exe" if platform.system() == "Windows" else "ffprobe")
+        if sibling.exists():
+            return str(sibling)
+    return None
+
+
+def find_ffmpeg() -> str | None:
+    if config.ffmpeg_bin and Path(config.ffmpeg_bin).exists():
+        return config.ffmpeg_bin
+    return shutil.which("ffmpeg")
+
+
+def _parse_fps(rate_str: str | None) -> float | None:
+    if not rate_str or rate_str in ("0/0", "N/A"):
+        return None
+    if "/" in rate_str:
+        num, den = rate_str.split("/", 1)
+        try:
+            den_f = float(den)
+            if den_f > 0:
+                return round(float(num) / den_f, 2)
+        except ValueError:
+            return None
+    try:
+        return round(float(rate_str), 2)
+    except ValueError:
+        return None
+
+
+def probe_video(path: Path) -> dict[str, Any]:
+    """Extract video metadata with ffprobe, cached by file path, mtime, and size."""
+    resolved = path.resolve()
+    stat = resolved.stat()
+    cache_key = (str(resolved), stat.st_mtime_ns, stat.st_size)
+
+    with _PROBE_CACHE_LOCK:
+        cached = _PROBE_CACHE.get(cache_key)
+        if cached is not None:
+            return cached
+
+    info: dict[str, Any] = {
+        "name": resolved.name,
+        "size": stat.st_size,
+        "duration": None,
+        "bitrate": None,
+        "width": None,
+        "height": None,
+        "video_codec": None,
+        "fps": None,
+        "audio_tracks": [],
+        "subtitle_tracks": [],
+        "format_name": resolved.suffix.lower().lstrip("."),
+    }
+
+    ffprobe = find_ffprobe()
+    if not ffprobe:
+        return info
+
+    cmd = [
+        ffprobe,
+        "-v",
+        "quiet",
+        "-print_format",
+        "json",
+        "-show_format",
+        "-show_streams",
+        str(resolved),
+    ]
+    try:
+        proc = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            timeout=15,
+            check=False,
+        )
+        if proc.returncode != 0 or not proc.stdout.strip():
+            return info
+        data = json.loads(proc.stdout)
+    except (OSError, subprocess.SubprocessError, json.JSONDecodeError):
+        return info
+
+    fmt = data.get("format") or {}
+    if fmt.get("duration"):
+        try:
+            info["duration"] = round(float(fmt["duration"]), 2)
+        except ValueError:
+            pass
+    if fmt.get("bit_rate"):
+        try:
+            info["bitrate"] = int(fmt["bit_rate"])
+        except ValueError:
+            pass
+    if fmt.get("format_name"):
+        info["format_name"] = fmt["format_name"]
+
+    for stream in data.get("streams") or []:
+        ctype = stream.get("codec_type")
+        if ctype == "video" and info["video_codec"] is None:
+            # Ignore attached cover art images
+            disposition = stream.get("disposition") or {}
+            if disposition.get("attached_pic"):
+                continue
+            info["video_codec"] = stream.get("codec_name")
+            info["width"] = stream.get("width")
+            info["height"] = stream.get("height")
+            info["fps"] = _parse_fps(stream.get("avg_frame_rate") or stream.get("r_frame_rate"))
+        elif ctype == "audio":
+            tags = stream.get("tags") or {}
+            info["audio_tracks"].append(
+                {
+                    "index": stream.get("index"),
+                    "codec": stream.get("codec_name"),
+                    "channels": stream.get("channels"),
+                    "language": tags.get("language", "und"),
+                    "title": tags.get("title", ""),
+                }
+            )
+        elif ctype == "subtitle":
+            tags = stream.get("tags") or {}
+            info["subtitle_tracks"].append(
+                {
+                    "index": stream.get("index"),
+                    "codec": stream.get("codec_name"),
+                    "language": tags.get("language", "und"),
+                    "title": tags.get("title", ""),
+                }
+            )
+
+    with _PROBE_CACHE_LOCK:
+        if len(_PROBE_CACHE) >= _PROBE_CACHE_MAX:
+            _PROBE_CACHE.clear()
+        _PROBE_CACHE[cache_key] = info
+
+    return info
+
+
+def get_or_create_thumbnail(path: Path) -> Path | None:
+    """Generate and cache a JPEG thumbnail for a video using ffmpeg."""
+    ffmpeg = find_ffmpeg()
+    if not ffmpeg:
+        return None
+
+    resolved = path.resolve()
+    stat = resolved.stat()
+    digest = hashlib.sha1(f"{resolved}:{stat.st_mtime_ns}:{stat.st_size}".encode("utf-8")).hexdigest()
+    thumb_path = config.thumbs_dir / f"{digest}.jpg"
+    if thumb_path.exists() and thumb_path.stat().st_size > 0:
+        return thumb_path
+
+    # Seek to ~10% of video duration or 2s fallback
+    meta = probe_video(resolved)
+    seek_sec = 2.0
+    if meta.get("duration") and meta["duration"] > 10:
+        seek_sec = min(60.0, round(meta["duration"] * 0.1, 1))
+
+    tmp_thumb = config.thumbs_dir / f"{digest}.tmp.jpg"
+    cmd = [
+        ffmpeg,
+        "-y",
+        "-ss",
+        str(seek_sec),
+        "-i",
+        str(resolved),
+        "-frames:v",
+        "1",
+        "-vf",
+        "scale=320:-2",
+        "-q:v",
+        "5",
+        str(tmp_thumb),
+    ]
+    try:
+        proc = subprocess.run(cmd, capture_output=True, timeout=15, check=False)
+        if proc.returncode == 0 and tmp_thumb.exists() and tmp_thumb.stat().st_size > 0:
+            tmp_thumb.replace(thumb_path)
+            return thumb_path
+        # Retry at 0s for very short videos
+        cmd[3] = "0"
+        proc2 = subprocess.run(cmd, capture_output=True, timeout=15, check=False)
+        if proc2.returncode == 0 and tmp_thumb.exists() and tmp_thumb.stat().st_size > 0:
+            tmp_thumb.replace(thumb_path)
+            return thumb_path
+    except (OSError, subprocess.SubprocessError):
+        pass
+    finally:
+        if tmp_thumb.exists():
+            try:
+                tmp_thumb.unlink()
+            except OSError:
+                pass
+    return None
+
+
+def get_disk_usage(path: Path) -> dict[str, int] | None:
+    """Return total/used/free bytes for the filesystem containing path."""
+    target = path
+    while not target.exists() and target != target.parent:
+        target = target.parent
+    try:
+        usage = shutil.disk_usage(target)
+        return {
+            "total": usage.total,
+            "used": usage.used,
+            "free": usage.free,
+        }
+    except OSError:
+        return None
+
+
+def get_system_hardware() -> dict[str, Any]:
+    """Detect CPU count, RAM, disk space, and GPU passthrough devices in Linux/LXC."""
+    cpu_count = os.cpu_count() or 1
+    mem_total = None
+    mem_avail = None
+
+    if Path("/proc/meminfo").exists():
+        try:
+            for line in Path("/proc/meminfo").read_text(encoding="utf-8").splitlines():
+                if line.startswith("MemTotal:"):
+                    mem_total = int(line.split()[1]) * 1024
+                elif line.startswith("MemAvailable:"):
+                    mem_avail = int(line.split()[1]) * 1024
+        except OSError:
+            pass
+
+    has_dri = Path("/dev/dri").exists()
+    has_nvidia = shutil.which("nvidia-smi") is not None
+
+    return {
+        "platform": platform.system(),
+        "cpu_count": cpu_count,
+        "mem_total": mem_total,
+        "mem_available": mem_avail,
+        "media_disk": get_disk_usage(config.media_root),
+        "gpu": {
+            "vaapi_qsv_dri": has_dri,
+            "nvidia_smi": has_nvidia,
+        },
+    }
