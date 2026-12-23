@@ -24,6 +24,7 @@ from app.handbrake import (
     resolve_engine,
 )
 from app.media import (
+    delete_media_paths,
     find_ffmpeg,
     get_or_create_thumbnail,
     get_system_hardware,
@@ -38,6 +39,7 @@ from app.models import (
     BatchProbeRequest,
     CommandPreviewRequest,
     CreateJobsRequest,
+    DeleteFilesRequest,
     ScanFolderRequest,
     SettingsUpdateRequest,
 )
@@ -144,6 +146,26 @@ async def api_scan_folder(payload: ScanFolderRequest) -> dict[str, Any]:
         raise HTTPException(status_code=403, detail=str(exc)) from exc
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.post("/api/files/delete")
+async def api_delete_files(payload: DeleteFilesRequest) -> dict[str, Any]:
+    protected: set[Path] = set()
+    for job in queue_manager.list_jobs(limit=200):
+        if job.get("status") == "running":
+            if job.get("input_path"):
+                protected.add(Path(job["input_path"]))
+            if job.get("output_path"):
+                protected.add(Path(job["output_path"]))
+    try:
+        return await asyncio.to_thread(
+            delete_media_paths,
+            payload.paths,
+            recursive=payload.recursive,
+            protected_paths=protected,
+        )
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
 
 
 @app.get("/api/probe")

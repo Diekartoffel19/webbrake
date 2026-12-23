@@ -313,6 +313,39 @@ class TestPathSafetyAndAPI(unittest.TestCase):
         self.assertIsNotNone(data["local_commit"])
         self.assertIn("update_available", data)
 
+    def test_delete_files_and_folders_safely(self) -> None:
+        # Block deleting MEDIA_ROOT itself or traversing outside
+        r_root = self.client.post("/api/files/delete", json={"paths": [""], "recursive": True})
+        self.assertEqual(r_root.status_code, 403)
+
+        r_escape = self.client.post("/api/files/delete", json={"paths": ["../outside.mkv"]})
+        self.assertEqual(r_escape.status_code, 403)
+
+        # Create file and folder inside temp media_root
+        f1 = self._tmpdir / "old_movie.mkv"
+        f1.write_bytes(b"1234567890")
+        folder = self._tmpdir / "Movie Folder (2020)"
+        folder.mkdir()
+        (folder / "movie.mkv").write_bytes(b"abcdef")
+        (folder / "movie.nfo").write_text("<movie/>", encoding="utf-8")
+
+        # Delete single file
+        r_del_file = self.client.post("/api/files/delete", json={"paths": ["old_movie.mkv"]})
+        self.assertEqual(r_del_file.status_code, 200)
+        self.assertEqual(r_del_file.json()["deleted_count"], 1)
+        self.assertEqual(r_del_file.json()["freed_bytes"], 10)
+        self.assertFalse(f1.exists())
+
+        # Delete folder recursively
+        r_del_dir = self.client.post(
+            "/api/files/delete",
+            json={"paths": ["Movie Folder (2020)"], "recursive": True},
+        )
+        self.assertEqual(r_del_dir.status_code, 200)
+        self.assertEqual(r_del_dir.json()["deleted_count"], 1)
+        self.assertGreaterEqual(r_del_dir.json()["freed_bytes"], 14)
+        self.assertFalse(folder.exists())
+
     def test_browse_and_end_to_end_compression(self) -> None:
         ffmpeg = find_ffmpeg()
         if not ffmpeg:

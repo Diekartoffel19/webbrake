@@ -234,6 +234,13 @@ class BatchProbeRequest(BaseModel):
     paths: list[str] = Field(default_factory=list, max_length=50)
 
 
+class DeleteFilesRequest(BaseModel):
+    """Permanently delete one or more files or folders inside MEDIA_ROOT."""
+
+    paths: list[str] = Field(..., min_length=1, max_length=500)
+    recursive: bool = False
+
+
 class SettingsUpdateRequest(BaseModel):
     """Update persistent server settings."""
 

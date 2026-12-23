@@ -555,6 +555,33 @@ body {
   font-size: 0.82rem;
 }
 
+.col-del {
+  width: 38px;
+  text-align: center;
+}
+
+.btn-row-del {
+  background: transparent;
+  border: 1px solid transparent;
+  color: var(--muted);
+  border-radius: 6px;
+  padding: 0.2rem 0.35rem;
+  cursor: pointer;
+  font-size: 0.82rem;
+  opacity: 0.55;
+  transition: all 0.14s ease;
+}
+
+.file-table tbody tr:hover .btn-row-del {
+  opacity: 1;
+}
+
+.btn-row-del:hover {
+  color: #fca5a5;
+  background: var(--red-soft);
+  border-color: rgba(239, 68, 68, 0.35);
+}
+
 .file-name-main {
   display: flex;
   align-items: center;
@@ -965,6 +992,37 @@ body {
   border-radius: var(--radius-sm);
   font-size: 0.8rem;
   margin-bottom: 0.75rem;
+}
+
+.alert-danger {
+  background: var(--red-soft);
+  border: 1px solid rgba(239, 68, 68, 0.45);
+  color: #fecaca;
+  padding: 0.65rem 0.8rem;
+  border-radius: var(--radius-sm);
+  font-size: 0.82rem;
+  margin-bottom: 0.85rem;
+}
+
+.delete-file-list {
+  max-height: 240px;
+  overflow-y: auto;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 0.55rem 0.7rem;
+  font-size: 0.8rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+}
+
+.delete-file-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.6rem;
+  word-break: break-all;
 }
 
 .cta-footer {

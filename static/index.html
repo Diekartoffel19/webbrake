@@ -90,6 +90,7 @@
           <button class="btn btn-ghost btn-xs" id="btnSelectAllVisible" type="button">Alle</button>
           <button class="btn btn-ghost btn-xs" id="btnScanRecursive" type="button" title="Alle Videos inkl. Unterordner hinzufügen">+ Ordner rekursiv</button>
           <button class="btn btn-ghost btn-xs" id="btnClearSelection" type="button">Leeren</button>
+          <button class="btn btn-danger btn-xs" id="btnDeleteSelected" type="button" disabled title="Ausgewählte Dateien vom Server löschen">🗑 Löschen</button>
         </div>
       </div>
 
@@ -100,10 +101,11 @@
               <th class="col-check"></th>
               <th>Datei &amp; Original-Werte</th>
               <th class="col-size">Größe</th>
+              <th class="col-del"></th>
             </tr>
           </thead>
           <tbody id="fileTableBody">
-            <tr><td colspan="3" class="empty-cell">Lade Server-Verzeichnis...</td></tr>
+            <tr><td colspan="4" class="empty-cell">Lade Server-Verzeichnis...</td></tr>
           </tbody>
         </table>
       </div>
@@ -1049,6 +1051,26 @@
       <div class="modal-footer">
         <button class="btn btn-secondary" id="refreshLogBtn" type="button">↻ Aktualisieren</button>
         <button class="btn btn-primary" id="okLogBtn" type="button">Schließen</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Delete Confirmation Modal -->
+  <div class="modal-backdrop hidden" id="deleteModal">
+    <div class="modal">
+      <div class="modal-header">
+        <h3 id="deleteModalTitle">Endgültig vom Server löschen?</h3>
+        <button class="btn btn-ghost btn-sm" id="closeDeleteBtn" type="button">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="alert-danger" id="deleteWarningText">
+          ⚠ Achtung: Diese Aktion löscht die Dateien <strong>unwiderruflich</strong> direkt von der Server-Festplatte!
+        </div>
+        <div class="delete-file-list" id="deleteFileList"></div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-ghost" id="cancelDeleteBtn" type="button">Abbrechen</button>
+        <button class="btn btn-danger" id="confirmDeleteBtn" type="button">🗑 Endgültig löschen</button>
       </div>
     </div>
   </div>

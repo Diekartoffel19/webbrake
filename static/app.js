@@ -28,6 +28,7 @@
     stats: null,
     jobFilter: "all",
     activeLogJobId: null,
+    pendingDelete: null, // { items: [{ path, name, size, is_dir }], recursive: boolean }
     eventSource: null,
     previewTimer: null,
   };
@@ -339,7 +340,7 @@
         batchProbeVideos(uncachedVideos);
       }
     } catch (err) {
-      $("fileTableBody").innerHTML = `<tr><td colspan="3" class="empty-cell">Fehler: ${escapeHtml(err.message)}</td></tr>`;
+      $("fileTableBody").innerHTML = `<tr><td colspan="4" class="empty-cell">Fehler: ${escapeHtml(err.message)}</td></tr>`;
       showToast(err.message, "err");
     }
   }
@@ -444,7 +445,7 @@
     const items = getFilteredItems();
 
     if (items.length === 0) {
-      tbody.innerHTML = `<tr><td colspan="3" class="empty-cell">Keine passenden Dateien oder Ordner gefunden.</td></tr>`;
+      tbody.innerHTML = `<tr><td colspan="4" class="empty-cell">Keine passenden Dateien oder Ordner gefunden.</td></tr>`;
       return;
     }
 
@@ -491,6 +492,25 @@
       tdSize.className = "col-size";
       tdSize.textContent = item.is_dir ? "Ordner" : formatBytes(item.size);
       tr.appendChild(tdSize);
+
+      const tdDel = document.createElement("td");
+      tdDel.className = "col-del";
+      const delBtn = document.createElement("button");
+      delBtn.type = "button";
+      delBtn.className = "btn-row-del";
+      delBtn.title = item.is_dir
+        ? `Ordner „${item.name}“ inkl. Inhalt löschen`
+        : `Datei „${item.name}“ vom Server löschen`;
+      delBtn.textContent = "🗑";
+      delBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        openDeleteModal(
+          [{ path: item.path, name: item.name, size: item.size || 0, is_dir: Boolean(item.is_dir) }],
+          Boolean(item.is_dir)
+        );
+      });
+      tdDel.appendChild(delBtn);
+      tr.appendChild(tdDel);
 
       tbody.appendChild(tr);
     }
@@ -574,6 +594,8 @@
       count === 0
         ? "▶ Videos zur Warteschlange hinzufügen"
         : `▶ ${count} Video${count === 1 ? "" : "s"} (${formatBytes(totalBytes)}) komprimieren`;
+
+    $("btnDeleteSelected").disabled = count === 0;
 
     renderOriginalComparison();
     schedulePreviewUpdate();
@@ -1407,6 +1429,90 @@
     };
   }
 
+  // ---------- Delete Server Files / Folders ----------
+  function openDeleteModal(items, recursive = false) {
+    if (!items || items.length === 0) return;
+    state.pendingDelete = { items, recursive };
+
+    const hasDirs = items.some((i) => i.is_dir);
+    $("deleteModalTitle").textContent =
+      items.length === 1
+        ? hasDirs
+          ? "Ordner endgültig löschen?"
+          : "Datei endgültig löschen?"
+        : `${items.length} Dateien endgültig löschen?`;
+
+    $("deleteWarningText").innerHTML = hasDirs
+      ? `⚠ Achtung: Der Ordner wird <strong>inkl. aller enthaltenen Dateien, Videos, Bilder (.nfo/.jpg) und Unterordner unwiderruflich</strong> vom Server gelöscht!`
+      : `⚠ Achtung: Diese Aktion löscht die ausgewählten Dateien <strong>unwiderruflich</strong> direkt von der Server-Festplatte!`;
+
+    $("deleteFileList").innerHTML = items
+      .map(
+        (i) => `
+        <div class="delete-file-item">
+          <span>${i.is_dir ? "📁" : "🎬"} ${escapeHtml(i.path || i.name)}</span>
+          <span class="muted" style="margin:0;flex-shrink:0;">${i.is_dir ? "Ordner" : formatBytes(i.size)}</span>
+        </div>
+      `
+      )
+      .join("");
+
+    $("deleteModal").classList.remove("hidden");
+  }
+
+  function closeDeleteModal() {
+    state.pendingDelete = null;
+    $("deleteModal").classList.add("hidden");
+  }
+
+  async function executeDelete() {
+    if (!state.pendingDelete) return;
+    const { items, recursive } = state.pendingDelete;
+    const btn = $("confirmDeleteBtn");
+    btn.disabled = true;
+    btn.textContent = "⏳ Lösche...";
+    try {
+      const res = await api("/api/files/delete", {
+        method: "POST",
+        body: JSON.stringify({
+          paths: items.map((i) => i.path),
+          recursive,
+        }),
+      });
+      closeDeleteModal();
+
+      for (const p of res.deleted || []) {
+        state.selectedFiles.delete(p);
+        state.probeCache.delete(p);
+        if (state.activeVideoPath === p) {
+          state.activeVideoPath = state.selectedFiles.keys().next().value || null;
+        }
+      }
+      if (state.activeVideoPath && !state.selectedFiles.has(state.activeVideoPath)) {
+        state.activeVideoPath = state.selectedFiles.keys().next().value || null;
+      }
+
+      if (res.deleted_count > 0) {
+        showToast(
+          `${res.deleted_count} Element(e) gelöscht (${formatBytes(res.freed_bytes)} freigegeben)`,
+          "ok"
+        );
+      }
+      if ((res.errors || []).length > 0) {
+        const firstErr = res.errors[0];
+        showToast(`Konnte ${firstErr.path} nicht löschen: ${firstErr.error}`, "err");
+      }
+
+      updateSelectionUI();
+      await Promise.all([loadDirectory(state.currentPath), loadSystem()]);
+    } catch (err) {
+      showToast(`Löschen fehlgeschlagen: ${err.message}`, "err");
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "🗑 Endgültig löschen";
+    }
+  }
+
   // ---------- Self-Update (GitHub) ----------
   async function checkUpdate(fetchRemote = false, showFeedback = false) {
     const checkBtn = $("btnCheckUpdate");
@@ -1629,6 +1735,18 @@
       updateSelectionUI();
       renderFileTable();
     });
+
+    $("btnDeleteSelected").addEventListener("click", () => {
+      const items = [];
+      for (const [path, info] of state.selectedFiles.entries()) {
+        items.push({ path, name: info.name, size: info.size || 0, is_dir: false });
+      }
+      if (items.length > 0) openDeleteModal(items, false);
+    });
+
+    $("closeDeleteBtn").addEventListener("click", closeDeleteModal);
+    $("cancelDeleteBtn").addEventListener("click", closeDeleteModal);
+    $("confirmDeleteBtn").addEventListener("click", executeDelete);
 
     $("btnScanRecursive").addEventListener("click", async () => {
       try {

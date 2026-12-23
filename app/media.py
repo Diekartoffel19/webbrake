@@ -196,6 +196,73 @@ def scan_folder_videos(rel_path: str = "", *, recursive: bool = True, limit: int
     return results
 
 
+def _path_size_bytes(path: Path) -> int:
+    if path.is_file():
+        try:
+            return path.stat().st_size
+        except OSError:
+            return 0
+    total = 0
+    if path.is_dir():
+        for child in path.rglob("*"):
+            if child.is_file():
+                try:
+                    total += child.stat().st_size
+                except OSError:
+                    pass
+    return total
+
+
+def delete_media_paths(
+    rel_paths: list[str],
+    *,
+    recursive: bool = False,
+    protected_paths: set[Path] | None = None,
+) -> dict[str, Any]:
+    """Safely delete files or folders strictly inside MEDIA_ROOT."""
+    root = config.media_root.resolve()
+    protected = {p.resolve() for p in (protected_paths or set())}
+
+    deleted: list[str] = []
+    errors: list[dict[str, str]] = []
+    freed_bytes = 0
+
+    for raw in rel_paths:
+        resolved = resolve_safe_path(raw)
+        if resolved == root:
+            raise PermissionError("MEDIA_ROOT selbst kann nicht gelöscht werden.")
+        if not resolved.exists():
+            errors.append({"path": raw, "error": "Datei oder Ordner existiert nicht mehr"})
+            continue
+
+        # Block deleting files currently used by active encoding jobs
+        for prot in protected:
+            if resolved == prot or (resolved.is_dir() and prot.is_relative_to(resolved)):
+                errors.append({"path": raw, "error": "Wird aktuell von einem laufenden Job verwendet"})
+                break
+        else:
+            size_before = _path_size_bytes(resolved)
+            try:
+                if resolved.is_dir():
+                    if recursive:
+                        shutil.rmtree(resolved)
+                    else:
+                        resolved.rmdir()
+                else:
+                    resolved.unlink()
+                deleted.append(to_relative_media_path(resolved) or raw)
+                freed_bytes += size_before
+            except OSError as exc:
+                errors.append({"path": raw, "error": str(exc)})
+
+    return {
+        "deleted": deleted,
+        "deleted_count": len(deleted),
+        "freed_bytes": freed_bytes,
+        "errors": errors,
+    }
+
+
 def find_ffprobe() -> str | None:
     if config.ffprobe_bin and Path(config.ffprobe_bin).exists():
         return config.ffprobe_bin
