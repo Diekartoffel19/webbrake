@@ -270,6 +270,8 @@
     $("optExternalSrtLang").value = "deu";
 
     $("optIncludeChapters").checked = true;
+    $("optKeepMetadata").checked = true;
+    $("optPreserveTimestamps").checked = true;
   }
 
   function applyQuickProfile(profileId) {
@@ -290,20 +292,25 @@
       const exists = Array.from($("hbPresetSelect").options).some((opt) => opt.value === o.handbrake_preset);
       if (exists) $("hbPresetSelect").value = o.handbrake_preset;
     }
-    $("optContainer").value = o.container || "mp4";
+    $("optContainer").value = o.container || "mkv";
     $("optWebOptimized").checked = Boolean(o.web_optimized);
-    $("optEncoder").value = o.video_encoder || "x265";
+    $("optEncoder").value = o.video_encoder || "x265_10bit";
     $("optPreset").value = o.encoder_preset || "medium";
-    $("optRf").value = o.rf ?? 24;
+    if (o.encoder_profile) $("optProfile").value = o.encoder_profile;
+    if (o.encoder_level) $("optLevel").value = o.encoder_level;
+    $("optRf").value = o.rf ?? 22;
     $("optResolution").value = o.max_resolution || "original";
     $("optFramerate").value = o.framerate || "same";
     const fpsMode = o.framerate_mode || "pfr";
     const fpsRadio = document.querySelector(`input[name="framerateMode"][value="${fpsMode}"]`);
     if (fpsRadio) fpsRadio.checked = true;
-    $("optAudioMode").value = o.audio_mode || "aac_128";
+    $("optAudioMode").value = o.audio_mode || "copy";
     $("optAllAudio").checked = Boolean(o.all_audio_tracks);
-    $("optSubtitleMode").value = o.subtitle_mode || "none";
+    $("optSubtitleMode").value = o.subtitle_mode || "all";
     $("optIncludeChapters").checked = o.include_chapters !== false;
+    $("optKeepMetadata").checked = o.keep_metadata !== false;
+    $("optPreserveTimestamps").checked = o.preserve_timestamps !== false;
+    if (typeof o.skip_if_larger === "boolean") $("optSkipLarger").checked = o.skip_if_larger;
 
     document.querySelector('input[name="qualityMode"][value="rf"]').checked = true;
     syncAllConditionalUI();
@@ -773,6 +780,61 @@
       `
       )
       .join("");
+
+    // Render Jellyfin Preservation Status Bar
+    const audioSafe =
+      origAudioTracks.length <= 1 ||
+      opts.all_audio_tracks ||
+      opts.audio_tracks.length >= origAudioTracks.length;
+    const hasBitmapOrAssSub = origSubTracks.some((s) =>
+      ["hdmv_pgs_subtitle", "dvd_subtitle", "ass", "ssa", "pgssub", "vobsub"].includes((s.codec || "").toLowerCase())
+    );
+    const subSafe =
+      origSubTracks.length === 0 ||
+      (opts.subtitle_mode === "all" && (!hasBitmapOrAssSub || opts.container === "mkv"));
+    const metaSafe = opts.include_chapters && opts.keep_metadata;
+    const dateSafe = opts.preserve_timestamps;
+    const allJellyfinSafe = !opts.use_handbrake_preset && audioSafe && subSafe && metaSafe && dateSafe;
+
+    const jfChips = [
+      `<span class="badge ${audioSafe ? "badge-ok" : "badge-warn"}">${audioSafe ? "✓" : "⚠"} ${
+        audioSafe ? "Alle Tonspuren" : `Nur 1/${origAudioTracks.length} Tonspuren`
+      }</span>`,
+      `<span class="badge ${subSafe ? "badge-ok" : "badge-warn"}">${subSafe ? "✓" : "⚠"} ${
+        subSafe
+          ? "Untertitel OK"
+          : hasBitmapOrAssSub && opts.container !== "mkv"
+          ? "MKV nötig für PGS/ASS"
+          : "Untertitel fehlen"
+      }</span>`,
+      `<span class="badge ${metaSafe ? "badge-ok" : "badge-warn"}">${metaSafe ? "✓" : "⚠"} Kapitel &amp; Metadaten</span>`,
+      `<span class="badge ${dateSafe ? "badge-ok" : "badge-muted"}">${dateSafe ? "✓" : "○"} Datum stabil</span>`,
+    ];
+
+    const jfBar = $("jellyfinBar");
+    jfBar.innerHTML = `
+      <div class="jellyfin-chips">
+        <span class="muted" style="margin:0;font-weight:650;">🎬 Jellyfin:</span>
+        ${jfChips.join("")}
+      </div>
+      ${
+        allJellyfinSafe
+          ? ""
+          : `<button class="btn btn-secondary btn-xs" id="btnFixJellyfin" type="button">🎬 Alles für Jellyfin behalten</button>`
+      }
+    `;
+    jfBar.querySelector("#btnFixJellyfin")?.addEventListener("click", () => {
+      $("useHbPresetToggle").checked = false;
+      $("optContainer").value = "mkv";
+      $("optAllAudio").checked = true;
+      $("optSubtitleMode").value = "all";
+      $("optIncludeChapters").checked = true;
+      $("optKeepMetadata").checked = true;
+      $("optPreserveTimestamps").checked = true;
+      $("quickProfileSelect").value = "custom";
+      syncAllConditionalUI();
+      showToast("Jellyfin-Schutz aktiviert: MKV, alle Tonspuren, Untertitel, Kapitel, Metadaten & Datum", "ok");
+    });
   }
 
   // ---------- Multi-Track Audio Table ----------
@@ -1080,6 +1142,7 @@
       external_srt_lang: $("optExternalSrtLang").value.trim() || "deu",
 
       include_chapters: $("optIncludeChapters").checked,
+      keep_metadata: $("optKeepMetadata").checked,
       output_mode: $("optOutputMode").value,
       filename_suffix: $("optSuffix").value,
       output_dir: $("optOutputDir").value.trim() || null,

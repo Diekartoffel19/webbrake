@@ -148,6 +148,7 @@
           </div>
 
           <div class="compare-grid" id="compareGrid"></div>
+          <div class="jellyfin-bar" id="jellyfinBar"></div>
         </div>
       </div>
 
@@ -899,13 +900,13 @@
             </div>
 
             <div class="alert-warn hidden" id="replaceWarning">
-              ⚠ Die Originaldatei wird erst ersetzt, nachdem die neue Datei fehlerfrei fertiggestellt wurde.
+              ⚠ Originaldatei wird erst nach fehlerfreiem Abschluss ersetzt. <strong>Tipp für Jellyfin:</strong> Keine Duplikate; <code>.nfo</code>, externe <code>.srt</code> &amp; <code>poster.jpg</code> bleiben automatisch verknüpft.
             </div>
 
             <div class="form-group" id="suffixGroup">
               <label for="optSuffix">Dateinamen-Suffix</label>
               <input type="text" id="optSuffix" class="input" value="_compressed" placeholder="_compressed" />
-              <small class="hint">Beispiel: <code>urlaub.mkv</code> → <code>urlaub_compressed.mp4</code></small>
+              <small class="hint">Beispiel: <code>urlaub.mkv</code> → <code>urlaub_compressed.mkv</code></small>
             </div>
 
             <div class="form-group hidden" id="outputDirGroup">
@@ -917,15 +918,19 @@
             <div class="checkbox-grid" style="margin-bottom:0;">
               <label class="checkbox-inline">
                 <input type="checkbox" id="optIncludeChapters" checked />
-                <span>Kapitelmarken behalten / erstellen (<code>--markers</code>)</span>
+                <span>Kapitelmarken behalten (<code>--markers</code> — für Jellyfin Kapitel-Vorschau)</span>
+              </label>
+              <label class="checkbox-inline">
+                <input type="checkbox" id="optKeepMetadata" checked />
+                <span>Metadaten &amp; Anhänge behalten (Titel, Sprachen, Tags, ASS-Fonts)</span>
+              </label>
+              <label class="checkbox-inline">
+                <input type="checkbox" id="optPreserveTimestamps" checked />
+                <span>Original-Datum beibehalten (Jellyfin „Zuletzt hinzugefügt“ bleibt stabil)</span>
               </label>
               <label class="checkbox-inline">
                 <input type="checkbox" id="optSkipLarger" checked />
                 <span>Überspringen, falls Ergebnis größer als Original ist</span>
-              </label>
-              <label class="checkbox-inline">
-                <input type="checkbox" id="optPreserveTimestamps" />
-                <span>Original-Änderungsdatum der Datei beibehalten</span>
               </label>
             </div>
           </div>

@@ -197,13 +197,14 @@ class EncodeOptions(BaseModel):
     external_srt_path: str = ""
     external_srt_lang: str = "deu"
 
-    # ---- Tab 7: Chapters & Output (Kapitel & Ausgabe) ----
+    # ---- Tab 7: Chapters, Metadata & Output (Kapitel & Ausgabe) ----
     include_chapters: bool = True
+    keep_metadata: bool = True
     output_mode: Literal["alongside", "output_dir", "replace"] = "alongside"
     filename_suffix: str = "_compressed"
     output_dir: str | None = None
     skip_if_larger: bool = True
-    preserve_timestamps: bool = False
+    preserve_timestamps: bool = True
 
 
 class CreateJobsRequest(BaseModel):

@@ -13,6 +13,7 @@ from fastapi.testclient import TestClient
 
 from app.config import config
 from app.handbrake import (
+    QUICK_PROFILES,
     build_ffmpeg_command,
     build_handbrake_command,
     parse_ffmpeg_progress_block,
@@ -211,6 +212,30 @@ class TestHandBrakeAndParsers(unittest.TestCase):
         self.assertIn("libsvtav1", cmd)
         idx = cmd.index("-preset")
         self.assertEqual(cmd[idx + 1], "7")
+        # Jellyfin metadata + MKV attachments preserved by default
+        self.assertIn("-map_metadata", cmd)
+        self.assertIn("0:t?", cmd)
+
+    def test_jellyfin_default_profile_preserves_all_tracks_and_metadata(self) -> None:
+        default_profile = QUICK_PROFILES[0]
+        self.assertEqual(default_profile["id"], "jellyfin_optimal_h265")
+        opts = EncodeOptions(**default_profile["options"])
+        self.assertEqual(opts.container, "mkv")
+        self.assertTrue(opts.all_audio_tracks)
+        self.assertEqual(opts.subtitle_mode, "all")
+        self.assertTrue(opts.include_chapters)
+        self.assertTrue(opts.keep_metadata)
+        self.assertTrue(opts.preserve_timestamps)
+
+        hb_cmd = build_handbrake_command(Path("/media/movie.mkv"), Path("/media/out.mkv"), opts, "HandBrakeCLI")
+        self.assertIn("--all-audio", hb_cmd)
+        self.assertIn("--all-subtitles", hb_cmd)
+        self.assertIn("--markers", hb_cmd)
+        self.assertNotIn("--no-metadata", hb_cmd)
+
+        stripped_opts = EncodeOptions(keep_metadata=False)
+        hb_stripped = build_handbrake_command(Path("/media/a.mkv"), Path("/media/b.mkv"), stripped_opts, "HandBrakeCLI")
+        self.assertIn("--no-metadata", hb_stripped)
 
 
 class TestPathSafetyAndAPI(unittest.TestCase):

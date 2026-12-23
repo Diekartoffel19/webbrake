@@ -744,6 +744,24 @@ body {
   color: #6ee7b7;
 }
 
+.jellyfin-bar {
+  margin-top: 0.6rem;
+  padding-top: 0.55rem;
+  border-top: 1px solid rgba(37, 52, 79, 0.75);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+
+.jellyfin-chips {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  flex-wrap: wrap;
+}
+
 /* Preset Row */
 .preset-row {
   display: grid;

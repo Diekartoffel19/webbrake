@@ -62,12 +62,86 @@ QSV_PRESET_MAP: dict[str, str] = {
     "placebo": "quality",
 }
 
-# Built-in quick profiles inspired directly by HandBrake's official presets
+# Built-in quick profiles inspired directly by HandBrake's official presets + Jellyfin best practices
 QUICK_PROFILES: list[dict[str, Any]] = [
     {
+        "id": "jellyfin_optimal_h265",
+        "name": "🎬 Jellyfin Optimal — H.265 10-Bit MKV (Empfohlen)",
+        "description": "Behält ALLE Tonspuren (Original/Copy), ALLE Untertitel (SRT/ASS/PGS), Kapitel, Metadaten, 10-Bit/HDR & Original-Datum",
+        "options": {
+            "use_handbrake_preset": False,
+            "container": "mkv",
+            "web_optimized": False,
+            "video_encoder": "x265_10bit",
+            "quality_mode": "rf",
+            "rf": 22,
+            "encoder_preset": "medium",
+            "max_resolution": "original",
+            "framerate": "same",
+            "framerate_mode": "pfr",
+            "audio_mode": "copy",
+            "all_audio_tracks": True,
+            "subtitle_mode": "all",
+            "include_chapters": True,
+            "keep_metadata": True,
+            "preserve_timestamps": True,
+            "skip_if_larger": True,
+        },
+    },
+    {
+        "id": "jellyfin_direct_play_h264",
+        "name": "🎬 Jellyfin Direct Play — H.264 MKV (Alle Geräte)",
+        "description": "Läuft ohne Transcoding auf jedem TV/Browser/Handy; behält alle Tonspuren (AAC 192k), alle Untertitel, Kapitel & Metadaten",
+        "options": {
+            "use_handbrake_preset": False,
+            "container": "mkv",
+            "web_optimized": False,
+            "video_encoder": "x264",
+            "quality_mode": "rf",
+            "rf": 20,
+            "encoder_preset": "medium",
+            "encoder_profile": "high",
+            "encoder_level": "4.1",
+            "max_resolution": "original",
+            "framerate": "same",
+            "framerate_mode": "pfr",
+            "audio_mode": "aac_192",
+            "all_audio_tracks": True,
+            "subtitle_mode": "all",
+            "include_chapters": True,
+            "keep_metadata": True,
+            "preserve_timestamps": True,
+            "skip_if_larger": True,
+        },
+    },
+    {
+        "id": "jellyfin_compact_h265_1080p",
+        "name": "🎬 Jellyfin Platzsparer — H.265 MKV Max. 1080p",
+        "description": "Starke Verkleinerung (RF 25, max. 1080p) bei vollem Erhalt aller Tonspuren, Untertitel, Kapitel & Metadaten",
+        "options": {
+            "use_handbrake_preset": False,
+            "container": "mkv",
+            "web_optimized": False,
+            "video_encoder": "x265_10bit",
+            "quality_mode": "rf",
+            "rf": 25,
+            "encoder_preset": "medium",
+            "max_resolution": "1080p",
+            "framerate": "same",
+            "framerate_mode": "pfr",
+            "audio_mode": "aac_192",
+            "all_audio_tracks": True,
+            "subtitle_mode": "all",
+            "include_chapters": True,
+            "keep_metadata": True,
+            "preserve_timestamps": True,
+            "skip_if_larger": True,
+        },
+    },
+    {
         "id": "balanced_h265",
-        "name": "H.265 Platzsparer (Empfohlen)",
-        "description": "Sehr gute Qualität bei 40-70% kleinerer Datei (x265 RF 24, MP4)",
+        "name": "MP4 Platzsparer (H.265 Web-Optimiert)",
+        "description": "Kompakte MP4-Datei für Web & Mobilgeräte (x265 RF 24, AAC Stereo)",
         "options": {
             "use_handbrake_preset": False,
             "container": "mp4",
@@ -80,9 +154,11 @@ QUICK_PROFILES: list[dict[str, Any]] = [
             "framerate": "same",
             "framerate_mode": "pfr",
             "audio_mode": "aac_128",
-            "all_audio_tracks": False,
-            "subtitle_mode": "none",
+            "all_audio_tracks": True,
+            "subtitle_mode": "all",
             "include_chapters": True,
+            "keep_metadata": True,
+            "preserve_timestamps": True,
         },
     },
     {
@@ -105,6 +181,8 @@ QUICK_PROFILES: list[dict[str, Any]] = [
             "all_audio_tracks": False,
             "subtitle_mode": "scan",
             "include_chapters": True,
+            "keep_metadata": True,
+            "preserve_timestamps": True,
         },
     },
     {
@@ -127,54 +205,14 @@ QUICK_PROFILES: list[dict[str, Any]] = [
             "all_audio_tracks": False,
             "subtitle_mode": "scan",
             "include_chapters": True,
-        },
-    },
-    {
-        "id": "hb_h265_mkv_1080p",
-        "name": "Archiv MKV H.265 1080p (Alle Spuren)",
-        "description": "H.265 MKV mit allen Ton-, Untertitel- & Kapitelspuren für Plex/Jellyfin",
-        "options": {
-            "use_handbrake_preset": False,
-            "container": "mkv",
-            "web_optimized": False,
-            "video_encoder": "x265",
-            "quality_mode": "rf",
-            "rf": 22,
-            "encoder_preset": "medium",
-            "max_resolution": "1080p",
-            "framerate": "same",
-            "framerate_mode": "pfr",
-            "audio_mode": "copy",
-            "all_audio_tracks": True,
-            "subtitle_mode": "all",
-            "include_chapters": True,
-        },
-    },
-    {
-        "id": "ultra_compact_720p",
-        "name": "Maximal Klein (720p H.265)",
-        "description": "Maximale Verkleinerung für Mobilgeräte, Web oder Archiv",
-        "options": {
-            "use_handbrake_preset": False,
-            "container": "mp4",
-            "web_optimized": True,
-            "video_encoder": "x265",
-            "quality_mode": "rf",
-            "rf": 28,
-            "encoder_preset": "fast",
-            "max_resolution": "720p",
-            "framerate": "30",
-            "framerate_mode": "pfr",
-            "audio_mode": "aac_128",
-            "all_audio_tracks": False,
-            "subtitle_mode": "none",
-            "include_chapters": True,
+            "keep_metadata": True,
+            "preserve_timestamps": True,
         },
     },
     {
         "id": "av1_modern",
-        "name": "AV1 Ultra-Effizienz (SVT-AV1 10-Bit)",
-        "description": "Modernster Codec mit kleinster Dateigröße (benötigt mehr CPU)",
+        "name": "AV1 Ultra-Effizienz (SVT-AV1 10-Bit MKV)",
+        "description": "Kleinste Dateigröße für moderne Jellyfin-Clients (behält alle Spuren & Kapitel)",
         "options": {
             "use_handbrake_preset": False,
             "container": "mkv",
@@ -183,13 +221,15 @@ QUICK_PROFILES: list[dict[str, Any]] = [
             "quality_mode": "rf",
             "rf": 30,
             "encoder_preset": "medium",
-            "max_resolution": "1080p",
+            "max_resolution": "original",
             "framerate": "same",
             "framerate_mode": "pfr",
-            "audio_mode": "opus_128",
-            "all_audio_tracks": False,
+            "audio_mode": "copy",
+            "all_audio_tracks": True,
             "subtitle_mode": "all",
             "include_chapters": True,
+            "keep_metadata": True,
+            "preserve_timestamps": True,
         },
     },
 ]
@@ -625,11 +665,15 @@ def build_handbrake_command(
                 ]
             )
 
-    # ---- Tab 7: Chapters ----
+    # ---- Tab 7: Chapters & Metadata ----
     if options.include_chapters:
         cmd.append("--markers")
     else:
         cmd.append("--no-markers")
+
+    # HandBrakeCLI preserves common metadata by default; only strip if explicitly disabled
+    if not options.keep_metadata:
+        cmd.append("--no-metadata")
 
     return cmd
 
@@ -706,9 +750,16 @@ def build_ffmpeg_command(
     if srt_path:
         cmd.extend(["-map", "1:0"])
 
-    # Chapters
+    # Chapters, metadata & MKV attachments (fonts for ASS subtitles, embedded cover art)
     if not options.include_chapters:
         cmd.extend(["-map_chapters", "-1"])
+
+    if options.keep_metadata:
+        cmd.extend(["-map_metadata", "0"])
+        if options.container == "mkv":
+            cmd.extend(["-map", "0:t?", "-c:t", "copy"])
+    else:
+        cmd.extend(["-map_metadata", "-1"])
 
     # Video codec mapping
     codec_map = {
