@@ -35,6 +35,8 @@
       excludeLangs: new Set(),
     },
     system: null,
+    lastUpdateStatus: null,
+    updateInProgress: false,
     jobs: [],
     stats: null,
     jobFilter: "all",
@@ -2540,6 +2542,30 @@
         } else if (msg.type === "queue_refresh") {
           loadJobs();
           loadSystem();
+        } else if (msg.type === "update_event" && msg.data) {
+          if (msg.data.state === "downloading") {
+            openUpdateProgressModal({
+              source: "auto",
+              beforeCommit: msg.data.before_commit,
+              targetCommit: msg.data.remote_commit,
+            });
+          } else if (msg.data.state === "restarting") {
+            openUpdateProgressModal({
+              source: msg.data.source || "auto",
+              beforeCommit: msg.data.before_commit,
+              targetCommit: msg.data.after_commit,
+            });
+            waitForServerAndReload({
+              oldBootId: msg.data.boot_id || state.lastUpdateStatus?.boot_id || null,
+              beforeCommit: msg.data.before_commit,
+              targetCommit: msg.data.after_commit,
+              afterMessage: msg.data.after_message,
+              source: msg.data.source || "auto",
+            });
+          } else if (msg.data.state === "waiting_for_idle") {
+            showToast(msg.data.message || "⬆ Update bereit — warte auf laufende Jobs", "info");
+            checkUpdate(false, false);
+          }
         }
       } catch (_) {}
     };
@@ -2657,61 +2683,339 @@
     }
   }
 
+  function formatCheckTimestamp(epochSec) {
+    if (!epochSec) return null;
+    try {
+      const d = new Date(epochSec * 1000);
+      return d.toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" });
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function formatDateTime(epochSec) {
+    if (!epochSec) return null;
+    try {
+      const d = new Date(epochSec * 1000);
+      return d.toLocaleString("de-DE", {
+        day: "2-digit",
+        month: "2-digit",
+        hour: "2-digit",
+        minute: "2-digit",
+      });
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function showUpdateDoneBanner(info) {
+    if (!info || !info.after_commit) return;
+    const banner = $("updateDoneBanner");
+    const textEl = $("updateDoneText");
+    const srcLabel = info.source === "auto" ? "Auto-Update" : "Update";
+    const fromPart = info.before_commit ? ` (vorher ${info.before_commit})` : "";
+    const msgPart = info.after_message ? ` — „${info.after_message}“` : "";
+    textEl.innerHTML = `<strong>${escapeHtml(srcLabel)} fertig!</strong> WebBrake läuft jetzt auf Version <code>${escapeHtml(info.after_commit)}</code>${escapeHtml(fromPart)}${escapeHtml(msgPart)}`;
+    banner.classList.remove("hidden");
+  }
+
+  function checkPostUpdateCompletion(data) {
+    if (!data || !data.local_commit) return;
+    const currentCommit = data.local_commit;
+
+    // 1. Direct reload right after live update modal completed
+    try {
+      const rawPending = sessionStorage.getItem("webbrake_just_updated");
+      if (rawPending) {
+        sessionStorage.removeItem("webbrake_just_updated");
+        const parsed = JSON.parse(rawPending);
+        localStorage.setItem("webbrake_known_commit", currentCommit);
+        showUpdateDoneBanner({
+          before_commit: parsed.before_commit,
+          after_commit: currentCommit,
+          after_message: data.local_message || parsed.after_message,
+          source: parsed.source || "manual",
+        });
+        return;
+      }
+    } catch (_) {}
+
+    // 2. Background Auto-Update completed while browser tab was closed
+    try {
+      const prevKnown = localStorage.getItem("webbrake_known_commit");
+      if (prevKnown && prevKnown !== currentCommit) {
+        const lastInst = data.last_installed_update;
+        showUpdateDoneBanner({
+          before_commit: lastInst?.before_commit || prevKnown,
+          after_commit: currentCommit,
+          after_message: data.local_message || lastInst?.after_message,
+          source: lastInst?.source || "auto",
+        });
+      }
+      localStorage.setItem("webbrake_known_commit", currentCommit);
+    } catch (_) {}
+  }
+
+  function setUpdateStepState(stepId, iconId, descId, status, descText) {
+    const stepEl = $(stepId);
+    const iconEl = $(iconId);
+    const descEl = $(descId);
+    if (!stepEl || !iconEl || !descEl) return;
+    stepEl.classList.remove("is-active", "is-done", "is-err");
+    if (status === "active") {
+      stepEl.classList.add("is-active");
+      iconEl.textContent = "⏳";
+    } else if (status === "done") {
+      stepEl.classList.add("is-done");
+      iconEl.textContent = "✓";
+    } else if (status === "err") {
+      stepEl.classList.add("is-err");
+      iconEl.textContent = "✕";
+    } else {
+      iconEl.textContent = "○";
+    }
+    if (descText != null) descEl.textContent = descText;
+  }
+
+  function openUpdateProgressModal({ source = "manual", beforeCommit = null, targetCommit = null } = {}) {
+    $("settingsModal").classList.add("hidden");
+    $("updateProgressModal").classList.remove("hidden");
+    $("updateModalFooter").classList.add("hidden");
+    $("updateModalTitle").textContent =
+      source === "auto" ? "🔄 Auto-Update wird installiert…" : "🔄 Software-Update läuft…";
+    $("updateModalBadge").className = "badge badge-warn";
+    $("updateModalBadge").textContent = "Läuft…";
+    $("updateModalProgressBar").style.width = "28%";
+    $("updateModalDetail").textContent = "";
+
+    const targetInfo =
+      beforeCommit && targetCommit
+        ? `Aktualisiere ${beforeCommit} → ${targetCommit}…`
+        : targetCommit
+        ? `Installiere Version ${targetCommit}…`
+        : "Lade neueste Version von GitHub…";
+    setUpdateStepState("updStepDownload", "updIconDownload", "updDescDownload", "active", targetInfo);
+    setUpdateStepState("updStepRestart", "updIconRestart", "updDescRestart", "pending", "Wartet auf Installation…");
+    setUpdateStepState("updStepReady", "updIconReady", "updDescReady", "pending", "Wartet auf neuen Server-Start…");
+  }
+
   function renderUpdateStatus(data) {
     if (!data) return;
+    state.lastUpdateStatus = data;
+    checkPostUpdateCompletion(data);
+
     const headerBtn = $("headerUpdateBtn");
+    const verPill = $("versionStatusPill");
+    const verDot = $("versionStatusDot");
+    const verText = $("versionStatusText");
     const applyBtn = $("btnApplyUpdate");
     const verEl = $("updateVersionInfo");
     const detailEl = $("updateStatusDetail");
+    const autoMetaEl = $("autoUpdateMeta");
+    const lastBoxEl = $("lastInstalledUpdateBox");
 
     if (data.local_commit) {
-      verEl.textContent = `Version ${data.local_commit} (${data.branch || "main"}) — ${data.local_message || ""}`;
+      verEl.textContent = `Installierte Version: ${data.local_commit} (${data.branch || "main"}) — ${data.local_message || ""}`;
     } else {
       verEl.textContent = "Keine Git-Version erkannt";
     }
 
+    const au = data.auto_update;
+    if (au && autoMetaEl) {
+      const parts = [];
+      if (au.enabled) {
+        parts.push(`Auto-Update aktiv (alle ${au.interval_minutes} Min.)`);
+      } else {
+        parts.push("Auto-Update deaktiviert");
+      }
+      const checkedStr = formatCheckTimestamp(au.last_checked_at);
+      if (checkedStr) parts.push(`Geprüft: ${checkedStr} Uhr`);
+      if (au.pending_idle_update) {
+        parts.push("⏳ Wartet auf Abschluss laufender Kodierungen");
+      } else if (au.note && au.note !== "Aktuell" && au.note !== "Auto-Update deaktiviert") {
+        parts.push(au.note);
+      }
+      autoMetaEl.textContent = parts.join(" · ");
+    }
+
+    // Persistent last-completed update history card
+    const lastUpd = data.last_installed_update;
+    if (lastBoxEl) {
+      if (lastUpd && lastUpd.after_commit) {
+        lastBoxEl.classList.remove("hidden");
+        const whenStr = formatDateTime(lastUpd.completed_at) || "kürzlich";
+        const modeStr = lastUpd.source === "auto" ? "Auto-Update" : "Manuell";
+        const msgStr = lastUpd.after_message ? ` — „${lastUpd.after_message}“` : "";
+        lastBoxEl.innerHTML = `<strong>✓ Letztes Update fertig:</strong> ${escapeHtml(whenStr)} (${escapeHtml(modeStr)}) · <code>${escapeHtml(lastUpd.before_commit || "?")}</code> → <code>${escapeHtml(lastUpd.after_commit)}</code>${escapeHtml(msgStr)}`;
+      } else {
+        lastBoxEl.classList.add("hidden");
+      }
+    }
+
     if (data.update_available) {
-      headerBtn.classList.remove("hidden");
-      headerBtn.textContent = `⬆ Update (${data.commits_behind})`;
+      if (au?.pending_idle_update) {
+        headerBtn.classList.add("hidden");
+        verPill.classList.remove("hidden");
+        verDot.className = "dot dot-warn";
+        verText.textContent = `⏳ Auto-Update wartet (${data.commits_behind})`;
+      } else {
+        verPill.classList.add("hidden");
+        headerBtn.classList.remove("hidden");
+        headerBtn.textContent = `⬆ Update verfügbar (${data.commits_behind})`;
+      }
       if (data.can_self_update) {
         applyBtn.classList.remove("hidden");
       }
       const commitsHtml = (data.incoming_commits || [])
         .map((c) => `<li>${escapeHtml(c)}</li>`)
         .join("");
+      const waitingBadge = au?.pending_idle_update
+        ? ` <span class="badge badge-warn">⏳ Installiert automatisch sobald Kodierung fertig ist</span>`
+        : "";
       detailEl.innerHTML = `
-        <span class="badge badge-ok">⬆ ${data.commits_behind} neue(r) Commit(s) verfügbar (Ziel: ${escapeHtml(data.remote_commit || "")})</span>
+        <span class="badge badge-ok">⬆ ${data.commits_behind} neue(r) Commit(s) bereit (Ziel: ${escapeHtml(data.remote_commit || "")})</span>${waitingBadge}
         ${commitsHtml ? `<ul class="update-commits-list">${commitsHtml}</ul>` : ""}
       `;
     } else {
       headerBtn.classList.add("hidden");
       applyBtn.classList.add("hidden");
+      if (data.local_commit) {
+        verPill.classList.remove("hidden");
+        verDot.className = data.error ? "dot dot-warn" : "dot dot-ok";
+        verText.textContent = `✓ Aktuell (${data.local_commit})`;
+      }
       if (data.error) {
         detailEl.innerHTML = `<span class="badge badge-warn">${escapeHtml(data.error)}</span>`;
       } else {
-        detailEl.innerHTML = `<span class="badge badge-info">✓ Auf dem neuesten Stand</span>`;
+        detailEl.innerHTML = `<span class="badge badge-ok">✓ Fertig &amp; auf dem neuesten Stand (${escapeHtml(data.local_commit || "aktuell")})</span>`;
       }
     }
   }
 
-  async function waitForServerAndReload() {
-    for (let attempt = 0; attempt < 30; attempt++) {
-      await new Promise((r) => setTimeout(r, 1500));
+  async function waitForServerAndReload({
+    oldBootId = null,
+    beforeCommit = null,
+    targetCommit = null,
+    afterMessage = "",
+    source = "manual",
+  } = {}) {
+    if (state.updateInProgress) return;
+    state.updateInProgress = true;
+
+    const verTransition =
+      beforeCommit && targetCommit ? `${beforeCommit} → ${targetCommit}` : targetCommit || "neue Version";
+    setUpdateStepState(
+      "updStepDownload",
+      "updIconDownload",
+      "updDescDownload",
+      "done",
+      `Dateien installiert (${verTransition})`
+    );
+    setUpdateStepState(
+      "updStepRestart",
+      "updIconRestart",
+      "updDescRestart",
+      "active",
+      "WebBrake-Dienst wird neu gestartet…"
+    );
+    $("updateModalProgressBar").style.width = "65%";
+
+    const startedAt = Date.now();
+    let sawDisconnectOrNewBoot = false;
+
+    for (let attempt = 0; attempt < 40; attempt++) {
+      // Wait 1.6s initially so _schedule_restart(1.2s) triggers before first poll
+      await new Promise((r) => setTimeout(r, attempt === 0 ? 1600 : 1000));
+      const elapsedSec = Math.max(1, Math.round((Date.now() - startedAt) / 1000));
+      setUpdateStepState(
+        "updStepRestart",
+        "updIconRestart",
+        "updDescRestart",
+        "active",
+        `Warte auf neuen Server-Prozess… (${elapsedSec}s)`
+      );
+
       try {
-        const res = await fetch("/api/system", { cache: "no-store" });
-        if (res.ok) {
+        const res = await fetch("/api/update/status?fetch=false", { cache: "no-store" });
+        if (!res.ok) {
+          sawDisconnectOrNewBoot = true;
+          continue;
+        }
+        const st = await res.json();
+        const bootChanged = Boolean(oldBootId && st.boot_id && st.boot_id !== oldBootId);
+        const commitReached = Boolean(targetCommit && st.local_commit === targetCommit && (bootChanged || sawDisconnectOrNewBoot || attempt >= 2));
+
+        if (bootChanged || commitReached || (!oldBootId && !targetCommit && attempt >= 2)) {
+          setUpdateStepState(
+            "updStepRestart",
+            "updIconRestart",
+            "updDescRestart",
+            "done",
+            `Server erfolgreich neu gestartet (${elapsedSec}s)`
+          );
+          setUpdateStepState(
+            "updStepReady",
+            "updIconReady",
+            "updDescReady",
+            "done",
+            `Fertig! Version ${st.local_commit || targetCommit || ""} ist jetzt aktiv.`
+          );
+          $("updateModalProgressBar").style.width = "100%";
+          $("updateModalTitle").textContent = "✓ Update fertig!";
+          $("updateModalBadge").className = "badge badge-ok";
+          $("updateModalBadge").textContent = "✓ Abgeschlossen";
+          $("updateModalDetail").textContent = "Oberfläche wird jetzt aktualisiert…";
+
+          try {
+            sessionStorage.setItem(
+              "webbrake_just_updated",
+              JSON.stringify({
+                before_commit: beforeCommit,
+                after_commit: st.local_commit || targetCommit,
+                after_message: st.local_message || afterMessage,
+                source,
+              })
+            );
+          } catch (_) {}
+
+          await new Promise((r) => setTimeout(r, 1050));
           window.location.reload();
           return;
         }
-      } catch (_) {}
+      } catch (_) {
+        sawDisconnectOrNewBoot = true;
+      }
     }
-    showToast("Server antwortet noch nicht — bitte Seite manuell neu laden.", "err");
+
+    state.updateInProgress = false;
+    setUpdateStepState(
+      "updStepRestart",
+      "updIconRestart",
+      "updDescRestart",
+      "err",
+      "Server hat nach 40 Sekunden noch nicht geantwortet."
+    );
+    $("updateModalTitle").textContent = "⚠ Neustart dauert länger als erwartet";
+    $("updateModalBadge").className = "badge badge-warn";
+    $("updateModalBadge").textContent = "Manuell prüfen";
+    $("updateModalDetail").textContent =
+      "Das Update wurde heruntergeladen, aber der Dienst antwortet noch nicht. Klicke auf „Seite jetzt neu laden“.";
+    $("updateModalFooter").classList.remove("hidden");
   }
 
   async function triggerUpdate(force = false) {
     const applyBtn = $("btnApplyUpdate");
+    const oldBootId = state.lastUpdateStatus?.boot_id || null;
+    const beforeCommit = state.lastUpdateStatus?.local_commit || null;
+    const targetCommit = state.lastUpdateStatus?.remote_commit || null;
+
     applyBtn.disabled = true;
     applyBtn.textContent = "⏳ Aktualisiere...";
+    openUpdateProgressModal({
+      source: "manual",
+      beforeCommit,
+      targetCommit,
+    });
     try {
       const res = await fetch("/api/update/apply", {
         method: "POST",
@@ -2719,6 +3023,7 @@
         body: JSON.stringify({ force }),
       });
       if (res.status === 409) {
+        $("updateProgressModal").classList.add("hidden");
         const err = await res.json().catch(() => ({}));
         const ok = window.confirm(
           `${err.detail || "Es laufen aktive Kodierungen."}\n\nTrotzdem jetzt updaten und neu starten?`
@@ -2733,14 +3038,21 @@
         throw new Error(err.detail || `HTTP ${res.status}`);
       }
       const data = await res.json();
-      showToast(data.message, "ok");
-      $("updateStatusDetail").innerHTML = `<span class="badge badge-warn">🔄 ${escapeHtml(data.message)}</span>`;
       if (data.restarting) {
-        await waitForServerAndReload();
+        await waitForServerAndReload({
+          oldBootId: data.boot_id || oldBootId,
+          beforeCommit: data.before_commit || beforeCommit,
+          targetCommit: data.after_commit || targetCommit,
+          afterMessage: data.after_message || "",
+          source: "manual",
+        });
       } else {
+        $("updateProgressModal").classList.add("hidden");
+        showToast(data.message, "ok");
         await checkUpdate(false, false);
       }
     } catch (err) {
+      $("updateProgressModal").classList.add("hidden");
       showToast(`Update fehlgeschlagen: ${err.message}`, "err");
     } finally {
       applyBtn.disabled = false;
@@ -2784,6 +3096,17 @@
     $("cfgOutputRoot").value = s.output_root || "";
     $("cfgMaxJobs").value = s.max_concurrent_jobs || 1;
     $("cfgDefaultEngine").value = s.default_engine || "auto";
+    $("cfgAutoUpdateEnabled").checked = s.auto_update_enabled !== false;
+    const intervalStr = String(s.auto_update_interval_minutes || 15);
+    const intervalSelect = $("cfgAutoUpdateInterval");
+    if (!Array.from(intervalSelect.options).some((o) => o.value === intervalStr)) {
+      const customOpt = document.createElement("option");
+      customOpt.value = intervalStr;
+      customOpt.textContent = `Alle ${intervalStr} Min.`;
+      intervalSelect.appendChild(customOpt);
+    }
+    intervalSelect.value = intervalStr;
+    intervalSelect.disabled = !$("cfgAutoUpdateEnabled").checked;
 
     const gpu = hw.gpu || {};
     const driStatus = gpu.render_node_accessible
@@ -2810,6 +3133,28 @@
     checkUpdate(true, false);
   }
 
+  async function saveAutoUpdatePrefsLive() {
+    const enabled = $("cfgAutoUpdateEnabled").checked;
+    const interval = Number($("cfgAutoUpdateInterval").value) || 15;
+    $("cfgAutoUpdateInterval").disabled = !enabled;
+    try {
+      await api("/api/settings", {
+        method: "PUT",
+        body: JSON.stringify({
+          auto_update_enabled: enabled,
+          auto_update_interval_minutes: interval,
+        }),
+      });
+      await checkUpdate(false, false);
+      showToast(
+        enabled ? `Auto-Update aktiviert (alle ${interval} Min.)` : "Auto-Update deaktiviert",
+        "ok"
+      );
+    } catch (err) {
+      showToast(`Auto-Update-Einstellung fehlgeschlagen: ${err.message}`, "err");
+    }
+  }
+
   async function saveSettings() {
     try {
       await api("/api/settings", {
@@ -2819,6 +3164,8 @@
           output_root: $("cfgOutputRoot").value.trim(),
           max_concurrent_jobs: Number($("cfgMaxJobs").value) || 1,
           default_engine: $("cfgDefaultEngine").value,
+          auto_update_enabled: $("cfgAutoUpdateEnabled").checked,
+          auto_update_interval_minutes: Number($("cfgAutoUpdateInterval").value) || 15,
         }),
       });
       $("settingsModal").classList.add("hidden");
@@ -3016,8 +3363,14 @@
     });
 
     $("headerUpdateBtn").addEventListener("click", openSettingsModal);
+    $("versionStatusPill").addEventListener("click", openSettingsModal);
+    $("dismissUpdateBannerBtn").addEventListener("click", () => $("updateDoneBanner").classList.add("hidden"));
+    $("closeUpdateModalBtn").addEventListener("click", () => $("updateProgressModal").classList.add("hidden"));
+    $("btnReloadAfterUpdate").addEventListener("click", () => window.location.reload());
     $("btnCheckUpdate").addEventListener("click", () => checkUpdate(true, true));
     $("btnApplyUpdate").addEventListener("click", () => triggerUpdate(false));
+    $("cfgAutoUpdateEnabled").addEventListener("change", saveAutoUpdatePrefsLive);
+    $("cfgAutoUpdateInterval").addEventListener("change", saveAutoUpdatePrefsLive);
     $("btnSetupIntelGpu").addEventListener("click", runIntelGpuSetup);
 
     $("openSettingsBtn").addEventListener("click", openSettingsModal);

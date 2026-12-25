@@ -256,6 +256,8 @@ class SettingsUpdateRequest(BaseModel):
     output_root: str | None = None
     max_concurrent_jobs: int | None = Field(default=None, ge=1, le=8)
     default_engine: Literal["auto", "handbrake", "ffmpeg"] | None = None
+    auto_update_enabled: bool | None = None
+    auto_update_interval_minutes: int | None = Field(default=None, ge=5, le=1440)
 
 
 class ApplyUpdateRequest(BaseModel):

@@ -39,6 +39,10 @@
       <div class="pill pill-accent" id="savingsPill" title="Insgesamt eingesparter Speicherplatz">
         <span>Gespart: <strong id="totalSavedText">0 B</strong></span>
       </div>
+      <button class="pill pill-clickable hidden" id="versionStatusPill" type="button" title="Update-Status anzeigen">
+        <span class="dot dot-ok" id="versionStatusDot"></span>
+        <span id="versionStatusText">Aktuell</span>
+      </button>
       <button class="btn btn-update btn-sm hidden" id="headerUpdateBtn" type="button" title="Neues Update auf GitHub verfügbar">
         ⬆ Update verfügbar
       </button>
@@ -47,6 +51,14 @@
       </button>
     </div>
   </header>
+
+  <div class="update-done-banner hidden" id="updateDoneBanner">
+    <div class="update-done-content">
+      <span class="update-done-icon">✓</span>
+      <div id="updateDoneText">Update erfolgreich abgeschlossen!</div>
+    </div>
+    <button class="btn btn-ghost btn-xs" id="dismissUpdateBannerBtn" type="button">✓ Verstanden</button>
+  </div>
 
   <main class="layout">
     <!-- STEP 1: Server File Browser -->
@@ -1056,7 +1068,24 @@
               <button class="btn btn-update btn-xs hidden" id="btnApplyUpdate" type="button">⬆ Updaten &amp; Neustart</button>
             </div>
           </div>
+
+          <div class="auto-update-bar">
+            <label class="checkbox-inline">
+              <input type="checkbox" id="cfgAutoUpdateEnabled" checked />
+              <span>🔄 Auto-Update aktiv (installiert &amp; startet neu im Leerlauf)</span>
+            </label>
+            <select id="cfgAutoUpdateInterval" class="select select-compact" title="Prüfintervall">
+              <option value="5">Alle 5 Min.</option>
+              <option value="15" selected>Alle 15 Min.</option>
+              <option value="30">Alle 30 Min.</option>
+              <option value="60">Stündlich</option>
+              <option value="360">Alle 6 Std.</option>
+              <option value="1440">Täglich</option>
+            </select>
+          </div>
+          <div id="autoUpdateMeta" class="auto-update-meta"></div>
           <div id="updateStatusDetail" class="update-status-detail"></div>
+          <div id="lastInstalledUpdateBox" class="last-update-card hidden"></div>
         </div>
       </div>
       <div class="modal-footer">
@@ -1106,6 +1135,49 @@
       <div class="modal-footer">
         <button class="btn btn-ghost" id="cancelDeleteBtn" type="button">Abbrechen</button>
         <button class="btn btn-danger" id="confirmDeleteBtn" type="button">🗑 Endgültig löschen</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Live Update Progress & Completion Modal -->
+  <div class="modal-backdrop hidden" id="updateProgressModal">
+    <div class="modal">
+      <div class="modal-header">
+        <h3 id="updateModalTitle">🔄 Software-Update läuft…</h3>
+        <span class="badge badge-warn" id="updateModalBadge">Bitte warten</span>
+      </div>
+      <div class="modal-body">
+        <div class="progress-wrap update-progress-wrap">
+          <div class="progress-bar" id="updateModalProgressBar" style="width: 20%"></div>
+        </div>
+        <div class="update-steps-list">
+          <div class="update-step is-active" id="updStepDownload">
+            <span class="update-step-icon" id="updIconDownload">⏳</span>
+            <div class="update-step-body">
+              <strong>1. Neue Version von GitHub laden &amp; installieren</strong>
+              <span class="muted" id="updDescDownload">Lade Commits und prüfe Abhängigkeiten…</span>
+            </div>
+          </div>
+          <div class="update-step" id="updStepRestart">
+            <span class="update-step-icon" id="updIconRestart">○</span>
+            <div class="update-step-body">
+              <strong>2. WebBrake-Server neu starten</strong>
+              <span class="muted" id="updDescRestart">Wartet auf Abschluss von Schritt 1…</span>
+            </div>
+          </div>
+          <div class="update-step" id="updStepReady">
+            <span class="update-step-icon" id="updIconReady">○</span>
+            <div class="update-step-body">
+              <strong>3. Update abgeschlossen &amp; Oberfläche bereit</strong>
+              <span class="muted" id="updDescReady">Wartet auf Server-Antwort…</span>
+            </div>
+          </div>
+        </div>
+        <div class="update-modal-detail" id="updateModalDetail"></div>
+      </div>
+      <div class="modal-footer hidden" id="updateModalFooter">
+        <button class="btn btn-ghost" id="closeUpdateModalBtn" type="button">Schließen</button>
+        <button class="btn btn-primary" id="btnReloadAfterUpdate" type="button">🔄 Seite jetzt neu laden</button>
       </div>
     </div>
   </div>

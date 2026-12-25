@@ -34,6 +34,17 @@ def _default_output_root(media_root: str) -> str:
     return str(Path(media_root) / "compressed")
 
 
+def _parse_env_bool(name: str, default: bool) -> bool:
+    raw = os.getenv(name, "").strip().lower()
+    if not raw:
+        return default
+    if raw in ("1", "true", "yes", "on"):
+        return True
+    if raw in ("0", "false", "no", "off"):
+        return False
+    return default
+
+
 class AppConfig:
     """Runtime configuration backed by environment variables and data/settings.json."""
 
@@ -57,6 +68,10 @@ class AppConfig:
         self.output_root: Path = Path(_default_output_root(default_media)).resolve()
         self.max_concurrent_jobs: int = max(1, min(8, int(os.getenv("MAX_CONCURRENT_JOBS", "1"))))
         self.default_engine: str = os.getenv("DEFAULT_ENGINE", "auto")
+        self.auto_update_enabled: bool = _parse_env_bool("AUTO_UPDATE", True)
+        self.auto_update_interval_minutes: int = max(
+            5, min(1440, int(os.getenv("AUTO_UPDATE_INTERVAL_MINUTES", "15")))
+        )
 
         self._load_persisted()
 
@@ -78,6 +93,10 @@ class AppConfig:
             self.max_concurrent_jobs = max(1, min(8, data["max_concurrent_jobs"]))
         if data.get("default_engine") in ("auto", "handbrake", "ffmpeg"):
             self.default_engine = data["default_engine"]
+        if isinstance(data.get("auto_update_enabled"), bool):
+            self.auto_update_enabled = data["auto_update_enabled"]
+        if isinstance(data.get("auto_update_interval_minutes"), int):
+            self.auto_update_interval_minutes = max(5, min(1440, data["auto_update_interval_minutes"]))
 
     def save_settings(
         self,
@@ -86,6 +105,8 @@ class AppConfig:
         output_root: str | None = None,
         max_concurrent_jobs: int | None = None,
         default_engine: str | None = None,
+        auto_update_enabled: bool | None = None,
+        auto_update_interval_minutes: int | None = None,
     ) -> dict[str, Any]:
         if media_root is not None:
             candidate = Path(media_root).expanduser().resolve()
@@ -100,6 +121,10 @@ class AppConfig:
             if default_engine not in ("auto", "handbrake", "ffmpeg"):
                 raise ValueError("Ungültige Engine. Erlaubt: auto, handbrake, ffmpeg")
             self.default_engine = default_engine
+        if auto_update_enabled is not None:
+            self.auto_update_enabled = bool(auto_update_enabled)
+        if auto_update_interval_minutes is not None:
+            self.auto_update_interval_minutes = max(5, min(1440, int(auto_update_interval_minutes)))
 
         payload = self.to_dict()
         self.settings_path.write_text(
@@ -114,6 +139,8 @@ class AppConfig:
             "output_root": str(self.output_root),
             "max_concurrent_jobs": self.max_concurrent_jobs,
             "default_engine": self.default_engine,
+            "auto_update_enabled": self.auto_update_enabled,
+            "auto_update_interval_minutes": self.auto_update_interval_minutes,
         }
 
 

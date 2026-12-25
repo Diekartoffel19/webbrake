@@ -7,6 +7,7 @@ import json
 import platform
 import shlex
 import subprocess
+import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, AsyncGenerator
@@ -48,14 +49,23 @@ from app.models import (
     SettingsUpdateRequest,
 )
 from app.queue_manager import QueueManager
-from app.updater import apply_update, get_update_status
+from app.updater import AutoUpdateManager, apply_update, get_update_status
 
 queue_manager = QueueManager()
+auto_updater = AutoUpdateManager(
+    try_acquire_idle_fn=queue_manager.try_begin_maintenance,
+    release_idle_fn=queue_manager.end_maintenance,
+    is_busy_fn=queue_manager.is_busy,
+    broadcast_fn=queue_manager.broadcast_event,
+)
+queue_manager.set_on_idle_callback(auto_updater.notify_queue_idle)
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI) -> AsyncGenerator[None, None]:
+    auto_updater.start(initial_delay_sec=12.0)
     yield
+    auto_updater.stop()
     queue_manager.shutdown()
 
 
@@ -305,8 +315,12 @@ async def api_update_settings(payload: SettingsUpdateRequest) -> dict[str, Any]:
             output_root=payload.output_root,
             max_concurrent_jobs=payload.max_concurrent_jobs,
             default_engine=payload.default_engine,
+            auto_update_enabled=payload.auto_update_enabled,
+            auto_update_interval_minutes=payload.auto_update_interval_minutes,
         )
         queue_manager.notify_config_changed()
+        if payload.auto_update_enabled is not None or payload.auto_update_interval_minutes is not None:
+            auto_updater.notify_settings_changed()
         return updated
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -315,8 +329,12 @@ async def api_update_settings(payload: SettingsUpdateRequest) -> dict[str, Any]:
 @app.get("/api/update/status")
 async def api_update_status(fetch: bool = Query(default=False)) -> dict[str, Any]:
     status = await asyncio.to_thread(get_update_status, fetch=fetch)
+    if fetch:
+        auto_updater.last_checked_at = time.time()
     stats = queue_manager.get_stats()
     status["running_jobs"] = stats.get("running", 0)
+    status["queued_jobs"] = stats.get("queued", 0)
+    status["auto_update"] = auto_updater.get_state_dict()
     return status
 
 
@@ -329,7 +347,7 @@ async def api_apply_update(payload: ApplyUpdateRequest = ApplyUpdateRequest()) -
             detail="Es laufen aktuell noch Kodierungen. Bitte warte bis diese fertig sind oder bestätige den erzwungenen Neustart.",
         )
     try:
-        return await asyncio.to_thread(apply_update, trigger_restart=True)
+        return await asyncio.to_thread(apply_update, trigger_restart=True, source="manual")
     except RuntimeError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 

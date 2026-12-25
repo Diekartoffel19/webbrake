@@ -29,6 +29,7 @@ from app.handbrake import (
 from app.main import app, queue_manager
 from app.media import find_ffmpeg, resolve_safe_path
 from app.models import AudioTrackConfig, EncodeOptions
+from app.updater import AutoUpdateManager, _save_last_installed_update, get_last_installed_update
 
 
 class TestHandBrakeAndParsers(unittest.TestCase):
@@ -455,13 +456,23 @@ class TestPathSafetyAndAPI(unittest.TestCase):
         self._tmpdir = Path(tempfile.mkdtemp(prefix="webbrake_test_"))
         self._orig_media_root = config.media_root
         self._orig_output_root = config.output_root
+        self._orig_settings_path = config.settings_path
+        self._orig_auto_update = config.auto_update_enabled
+        self._orig_auto_interval = config.auto_update_interval_minutes
+        self._orig_data_dir = config.data_dir
         config.media_root = self._tmpdir.resolve()
         config.output_root = (self._tmpdir / "out").resolve()
+        config.data_dir = self._tmpdir.resolve()
+        config.settings_path = (self._tmpdir / "settings.json").resolve()
         self.client = TestClient(app)
 
     def tearDown(self) -> None:
         config.media_root = self._orig_media_root
         config.output_root = self._orig_output_root
+        config.data_dir = self._orig_data_dir
+        config.settings_path = self._orig_settings_path
+        config.auto_update_enabled = self._orig_auto_update
+        config.auto_update_interval_minutes = self._orig_auto_interval
         shutil.rmtree(self._tmpdir, ignore_errors=True)
 
     def test_path_traversal_blocked(self) -> None:
@@ -497,7 +508,106 @@ class TestPathSafetyAndAPI(unittest.TestCase):
         data = resp.json()
         self.assertTrue(data["is_git_repo"])
         self.assertIsNotNone(data["local_commit"])
+        self.assertIsNotNone(data["boot_id"])
         self.assertIn("update_available", data)
+        self.assertIn("auto_update", data)
+        self.assertTrue(data["auto_update"]["enabled"])
+
+        # Persist and expose last_installed_update record across restarts
+        _save_last_installed_update(
+            {
+                "before_commit": "111aaaa",
+                "after_commit": data["local_commit"],
+                "after_message": "feat: test update",
+                "source": "auto",
+                "completed_at": time.time(),
+            }
+        )
+        self.assertIsNotNone(get_last_installed_update())
+        r_with_hist = self.client.get("/api/update/status", params={"fetch": "false"}).json()
+        self.assertEqual(r_with_hist["last_installed_update"]["before_commit"], "111aaaa")
+        self.assertEqual(r_with_hist["last_installed_update"]["source"], "auto")
+
+        # Toggle auto-update settings via PUT /api/settings
+        r_put = self.client.put(
+            "/api/settings",
+            json={"auto_update_enabled": False, "auto_update_interval_minutes": 30},
+        )
+        self.assertEqual(r_put.status_code, 200)
+        self.assertFalse(r_put.json()["auto_update_enabled"])
+        self.assertEqual(r_put.json()["auto_update_interval_minutes"], 30)
+
+        r_status2 = self.client.get("/api/update/status", params={"fetch": "false"}).json()
+        self.assertFalse(r_status2["auto_update"]["enabled"])
+        self.assertEqual(r_status2["auto_update"]["interval_minutes"], 30)
+
+    def test_auto_update_manager_defers_while_busy_and_applies_when_idle(self) -> None:
+        busy = True
+        released_count = 0
+        events: list[tuple[str, dict]] = []
+
+        def _try_acquire() -> bool:
+            return not busy
+
+        def _release() -> None:
+            nonlocal released_count
+            released_count += 1
+
+        mgr = AutoUpdateManager(
+            try_acquire_idle_fn=_try_acquire,
+            release_idle_fn=_release,
+            is_busy_fn=lambda: busy,
+            broadcast_fn=lambda et, payload: events.append((et, payload)),
+        )
+
+        fake_update_avail = {
+            "is_git_repo": True,
+            "can_self_update": True,
+            "branch": "main",
+            "local_commit": "111aaaa",
+            "remote_commit": "222bbbb",
+            "commits_behind": 2,
+            "update_available": True,
+            "incoming_commits": ["222bbbb feat: new", "199cccc fix: bug"],
+            "error": None,
+        }
+        fake_apply_result = {
+            "updated": True,
+            "before_commit": "111aaaa",
+            "after_commit": "222bbbb",
+            "changed_files": ["static/app.js"],
+            "deps_updated": False,
+            "restarting": True,
+            "message": "Update installiert",
+        }
+
+        config.auto_update_enabled = True
+        with (
+            patch("app.updater.get_update_status", return_value=fake_update_avail),
+            patch("app.updater.has_uncommitted_tracked_changes", return_value=False),
+            patch("app.updater.apply_update", return_value=fake_apply_result) as mock_apply,
+        ):
+            # 1. While encoding is active, auto-update MUST defer and NOT call apply_update
+            res_busy = mgr.run_check_cycle(fetch_remote=True, trigger_restart=False)
+            self.assertEqual(res_busy["action"], "deferred_busy")
+            self.assertTrue(mgr.pending_idle_update)
+            mock_apply.assert_not_called()
+            self.assertEqual(len(events), 1)
+            self.assertEqual(events[0][1]["state"], "waiting_for_idle")
+
+            # 2. If working tree has local uncommitted edits, skip safely
+            with patch("app.updater.has_uncommitted_tracked_changes", return_value=True):
+                res_dirty = mgr.run_check_cycle(fetch_remote=False, trigger_restart=False)
+                self.assertEqual(res_dirty["action"], "dirty_worktree")
+                mock_apply.assert_not_called()
+
+            # 3. Once queue becomes idle, auto-update installs immediately
+            busy = False
+            res_idle = mgr.run_check_cycle(fetch_remote=False, trigger_restart=False)
+            self.assertEqual(res_idle["action"], "updated")
+            self.assertFalse(mgr.pending_idle_update)
+            mock_apply.assert_called_once_with(trigger_restart=False, source="auto")
+            self.assertEqual([e[1]["state"] for e in events[-2:]], ["downloading", "restarting"])
 
     def test_delete_files_and_folders_safely(self) -> None:
         # Block deleting MEDIA_ROOT itself or traversing outside

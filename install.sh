@@ -56,7 +56,7 @@ Type=simple
 WorkingDirectory=${APP_DIR}
 EnvironmentFile=-${APP_DIR}/.env
 ExecStart=${APP_DIR}/.venv/bin/uvicorn app.main:app --host 0.0.0.0 --port ${PORT}
-Restart=on-failure
+Restart=always
 RestartSec=3
 
 [Install]

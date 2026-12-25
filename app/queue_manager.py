@@ -13,7 +13,7 @@ import time
 import uuid
 from collections import deque
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from app.config import config
 from app.handbrake import (
@@ -51,7 +51,9 @@ class QueueManager:
         self._active_procs: dict[str, subprocess.Popen[bytes]] = {}
         self._cancelled_ids: set[str] = set()
         self._running_count: int = 0
+        self._maintenance_pause: bool = False
         self._live_logs: dict[str, deque[str]] = {}
+        self._on_idle_callback: Callable[[], None] | None = None
 
         self._subscribers_lock = threading.Lock()
         self._subscribers: set[tuple[asyncio.AbstractEventLoop, asyncio.Queue[dict[str, Any]]]] = set()
@@ -429,6 +431,44 @@ class QueueManager:
     def notify_config_changed(self) -> None:
         self._wakeup.set()
 
+    def set_on_idle_callback(self, callback: Callable[[], None] | None) -> None:
+        self._on_idle_callback = callback
+
+    def broadcast_event(self, event_type: str, payload: dict[str, Any]) -> None:
+        self._broadcast(event_type, payload)
+
+    def is_busy(self) -> bool:
+        """Return True if any job is currently running or waiting in the queue."""
+        with self._state_lock:
+            if self._running_count > 0:
+                return True
+        with self._db_lock:
+            with self._connect() as conn:
+                row = conn.execute(
+                    "SELECT COUNT(*) as cnt FROM jobs WHERE status IN ('running', 'queued')"
+                ).fetchone()
+                return int(row["cnt"] or 0) > 0
+
+    def try_begin_maintenance(self) -> bool:
+        """Atomically pause job dispatching when no jobs are running or queued."""
+        with self._state_lock:
+            if self._running_count > 0:
+                return False
+            with self._db_lock:
+                with self._connect() as conn:
+                    row = conn.execute(
+                        "SELECT COUNT(*) as cnt FROM jobs WHERE status IN ('running', 'queued')"
+                    ).fetchone()
+                    if int(row["cnt"] or 0) > 0:
+                        return False
+            self._maintenance_pause = True
+            return True
+
+    def end_maintenance(self) -> None:
+        with self._state_lock:
+            self._maintenance_pause = False
+        self._wakeup.set()
+
     def shutdown(self) -> None:
         self._stop_event.set()
         self._wakeup.set()
@@ -534,7 +574,9 @@ class QueueManager:
             started_any = False
             while not self._stop_event.is_set():
                 with self._state_lock:
-                    can_start = self._running_count < config.max_concurrent_jobs
+                    can_start = (not self._maintenance_pause) and (
+                        self._running_count < config.max_concurrent_jobs
+                    )
                 if not can_start:
                     break
                 job_row = self._claim_next_queued_job()
@@ -569,10 +611,16 @@ class QueueManager:
         finally:
             with self._state_lock:
                 self._running_count = max(0, self._running_count - 1)
+                now_zero_running = self._running_count == 0
                 self._active_procs.pop(job_id, None)
                 self._cancelled_ids.discard(job_id)
                 self._live_logs.pop(job_id, None)
             self._wakeup.set()
+            if now_zero_running and self._on_idle_callback and not self.is_busy():
+                try:
+                    self._on_idle_callback()
+                except Exception:
+                    pass
 
     def _execute_job(self, job_row: dict[str, Any]) -> None:
         job_id = job_row["id"]

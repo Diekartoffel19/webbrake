@@ -48,7 +48,9 @@ http://<LXC-IP>:8080
 
 ### Updates einspielen
 
-Updates lassen sich direkt in der Web-Oberfläche über **⬆ Update** (bzw. **⚙ Server → Software-Update**) per 1 Klick installieren — oder manuell im LXC:
+**Auto-Update** ist standardmäßig aktiv (alle 15 Minuten) und installiert neue GitHub-Versionen vollautomatisch im Hintergrund, sobald keine Kodierung läuft. Einstellbar unter **⚙ Server → Software-Update**.
+
+Manuelles Update ist ebenfalls jederzeit über **⚙ Server → ⬆ Updaten & Neustart** möglich — oder im LXC:
 
 ```bash
 cd /opt/webbrake
@@ -79,6 +81,8 @@ Alle Einstellungen können entweder in `.env` oder direkt in der Web-Oberfläche
 | `OUTPUT_ROOT` | `/media/compressed` | Standard-Ausgabeordner |
 | `MAX_CONCURRENT_JOBS` | `1` | Parallele Kodierungen (1 empfohlen bei CPU) |
 | `DEFAULT_ENGINE` | `auto` | `auto` (HandBrakeCLI bevorzugt), `handbrake` oder `ffmpeg` |
+| `AUTO_UPDATE` | `true` | Automatische Hintergrund-Updates von GitHub (wartet auf laufende Jobs) |
+| `AUTO_UPDATE_INTERVAL_MINUTES` | `15` | Prüfintervall für Auto-Update in Minuten (`5`–`1440`) |
 
 ### Optional: Intel QuickSync / AMD VAAPI GPU-Passthrough in Proxmox LXC
 
