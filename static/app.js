@@ -23,6 +23,17 @@
         name: "",
       },
     ],
+    audioFilter: {
+      excludeTracks: new Set(),
+      keepLangs: new Set(),
+      excludeLangs: new Set(),
+      lastNonNoneMode: "copy",
+    },
+    subFilter: {
+      excludeTracks: new Set(),
+      keepLangs: new Set(),
+      excludeLangs: new Set(),
+    },
     system: null,
     jobs: [],
     stats: null,
@@ -33,7 +44,652 @@
     previewTimer: null,
   };
 
-  // ---------- Helpers ----------
+  const LANG_ALIASES = {
+    de: "deu", deu: "deu", ger: "deu", german: "deu", deutsch: "deu",
+    en: "eng", eng: "eng", english: "eng", englisch: "eng",
+    fr: "fra", fra: "fra", fre: "fra", french: "fra",
+    es: "spa", spa: "spa", spanish: "spa",
+    it: "ita", ita: "ita", italian: "ita",
+    ja: "jpn", jpn: "jpn", japanese: "jpn",
+    ru: "rus", rus: "rus", russian: "rus",
+    zh: "zho", zho: "zho", chi: "zho", chinese: "zho",
+    nl: "nld", nld: "nld", dut: "nld", dutch: "nld",
+    pl: "pol", pol: "pol", polish: "pol",
+    pt: "por", por: "por", portuguese: "por",
+    tr: "tur", tur: "tur", turkish: "tur",
+    ko: "kor", kor: "kor", korean: "kor",
+    ar: "ara", ara: "ara", arabic: "ara",
+    cs: "ces", ces: "ces", cze: "ces",
+    el: "ell", ell: "ell", gre: "ell",
+    hu: "hun", hun: "hun",
+    sv: "swe", swe: "swe",
+    da: "dan", dan: "dan",
+    fi: "fin", fin: "fin",
+    no: "nor", nor: "nor", nb: "nor", nob: "nor",
+    uk: "ukr", ukr: "ukr",
+    hi: "hin", hin: "hin",
+    th: "tha", tha: "tha",
+    vi: "vie", vie: "vie",
+    id: "ind", ind: "ind",
+    ro: "ron", ron: "ron", rum: "ron",
+    hr: "hrv", hrv: "hrv",
+    sr: "srp", srp: "srp",
+    bg: "bul", bul: "bul",
+    und: "und", "": "und",
+  };
+
+  const LANG_LABELS = {
+    deu: "Deutsch",
+    eng: "Englisch",
+    fra: "Französisch",
+    spa: "Spanisch",
+    ita: "Italienisch",
+    jpn: "Japanisch",
+    rus: "Russisch",
+    tur: "Türkisch",
+    pol: "Polnisch",
+    nld: "Niederländisch",
+    por: "Portugiesisch",
+    zho: "Chinesisch",
+    kor: "Koreanisch",
+    ara: "Arabisch",
+    ces: "Tschechisch",
+    hun: "Ungarisch",
+    swe: "Schwedisch",
+    dan: "Dänisch",
+    fin: "Finnisch",
+    nor: "Norwegisch",
+    ukr: "Ukrainisch",
+    ell: "Griechisch",
+    hin: "Hindi",
+    tha: "Thailändisch",
+    vie: "Vietnamesisch",
+    ron: "Rumänisch",
+    hrv: "Kroatisch",
+    srp: "Serbisch",
+    bul: "Bulgarisch",
+    und: "Unbekannt",
+  };
+
+  const COMMON_BATCH_LANGS = ["deu", "eng", "jpn", "fra", "spa", "ita", "rus", "tur", "pol"];
+
+  function normalizeLang(code) {
+    const raw = String(code || "").trim().toLowerCase();
+    if (!raw) return "und";
+    if (LANG_ALIASES[raw]) return LANG_ALIASES[raw];
+    const base = raw.split(/[-_]/)[0];
+    return LANG_ALIASES[base] || raw;
+  }
+
+  function formatLangDisplay(code) {
+    const norm = normalizeLang(code);
+    const name = LANG_LABELS[norm];
+    return name ? `${norm.toUpperCase()} · ${name}` : norm.toUpperCase();
+  }
+
+  function parseTrackNumsJs(raw) {
+    if (!raw || !String(raw).trim()) return [];
+    const out = [];
+    const seen = new Set();
+    for (const tok of String(raw).split(",")) {
+      const p = tok.trim();
+      if (!p) continue;
+      if (p.includes("-")) {
+        const [a, b] = p.split("-", 2).map((x) => x.trim());
+        if (/^\d+$/.test(a) && /^\d+$/.test(b)) {
+          const s = Number(a);
+          const e = Math.min(99, Number(b));
+          for (let n = s; n <= e; n++) {
+            if (n > 0 && !seen.has(n)) {
+              seen.add(n);
+              out.push(n);
+            }
+          }
+        }
+      } else if (/^\d+$/.test(p)) {
+        const n = Number(p);
+        if (n > 0 && !seen.has(n)) {
+          seen.add(n);
+          out.push(n);
+        }
+      }
+    }
+    return out;
+  }
+
+  function switchTab(tabName) {
+    document.querySelectorAll(".tab").forEach((t) => {
+      t.classList.toggle("active", t.dataset.tab === tabName);
+    });
+    document.querySelectorAll(".tab-content").forEach((c) => {
+      c.classList.toggle("active", c.id === `tab-${tabName}`);
+    });
+  }
+
+  function getKeptAudioSet(tracks) {
+    const total = (tracks || []).length;
+    if (total === 0) return new Set();
+    if ($("useMultiAudioToggle").checked) {
+      const s = new Set();
+      for (const t of state.audioTracks) {
+        const n = Number(String(t.source_track || "").trim());
+        if (n >= 1 && n <= total) s.add(n);
+      }
+      return s;
+    }
+    if ($("optAudioMode").value === "none") return new Set();
+
+    const allAudio = $("optAllAudio").checked;
+    const { excludeTracks, keepLangs, excludeLangs } = state.audioFilter;
+    const hasFilter = excludeTracks.size > 0 || keepLangs.size > 0 || excludeLangs.size > 0;
+    if (!hasFilter) {
+      return allAudio ? new Set(tracks.map((_, i) => i + 1)) : new Set([1]);
+    }
+
+    let candidates =
+      allAudio || keepLangs.size > 0 || excludeLangs.size > 0
+        ? tracks.map((_, i) => i + 1)
+        : [1];
+
+    candidates = candidates.filter((n) => !excludeTracks.has(n));
+    if (keepLangs.size > 0) {
+      candidates = candidates.filter((n) => keepLangs.has(normalizeLang(tracks[n - 1]?.language)));
+    }
+    if (excludeLangs.size > 0) {
+      candidates = candidates.filter((n) => !excludeLangs.has(normalizeLang(tracks[n - 1]?.language)));
+    }
+    if (candidates.length === 0 && keepLangs.size > 0) {
+      for (let n = 1; n <= total; n++) {
+        if (!excludeTracks.has(n) && !excludeLangs.has(normalizeLang(tracks[n - 1]?.language))) {
+          candidates = [n];
+          break;
+        }
+      }
+    }
+    return new Set(candidates);
+  }
+
+  function getKeptSubSet(tracks) {
+    const total = (tracks || []).length;
+    if (total === 0) return new Set();
+    const sMode = $("optSubtitleMode").value;
+    if (sMode === "none" || sMode === "scan") return new Set();
+
+    const { excludeTracks, keepLangs, excludeLangs } = state.subFilter;
+    let candidates =
+      sMode === "custom"
+        ? parseTrackNumsJs($("optSubtitleTracks").value).filter((n) => n >= 1 && n <= total)
+        : tracks.map((_, i) => i + 1);
+
+    candidates = candidates.filter((n) => !excludeTracks.has(n));
+    if (keepLangs.size > 0) {
+      candidates = candidates.filter((n) => keepLangs.has(normalizeLang(tracks[n - 1]?.language)));
+    }
+    if (excludeLangs.size > 0) {
+      candidates = candidates.filter((n) => !excludeLangs.has(normalizeLang(tracks[n - 1]?.language)));
+    }
+    return new Set(candidates);
+  }
+
+  function isLangKeptInFilter(filterObj, modeIsNone, langCode) {
+    if (modeIsNone) return false;
+    const norm = normalizeLang(langCode);
+    if (filterObj.excludeLangs.has(norm)) return false;
+    if (filterObj.keepLangs.size > 0 && !filterObj.keepLangs.has(norm)) return false;
+    return true;
+  }
+
+  function markCustomProfile() {
+    $("quickProfileSelect").value = "custom";
+  }
+
+  function toggleAudioTrack(idx1, tracks) {
+    markCustomProfile();
+    if ($("useMultiAudioToggle").checked) {
+      const existingIdx = state.audioTracks.findIndex(
+        (t) => Number(String(t.source_track || "").trim()) === idx1
+      );
+      if (existingIdx >= 0) {
+        if (state.audioTracks.length > 1) {
+          state.audioTracks.splice(existingIdx, 1);
+        } else {
+          $("useMultiAudioToggle").checked = false;
+          $("optAudioMode").value = "none";
+        }
+      } else {
+        const src = tracks[idx1 - 1] || {};
+        const preferCopy = $("optAudioMode").value === "copy";
+        state.audioTracks.push({
+          source_track: String(idx1),
+          codec: preferCopy ? "copy" : "av_aac",
+          bitrate: (src.channels || 2) > 2 ? 320 : 160,
+          mixdown: (src.channels || 2) >= 6 ? "5point1" : "stereo",
+          samplerate: "auto",
+          gain: 0,
+          drc: 0,
+          name: src.title || (src.language && src.language !== "und" ? src.language.toUpperCase() : ""),
+        });
+      }
+      renderAudioTracksTable();
+      syncAllConditionalUI();
+      return;
+    }
+
+    const kept = getKeptAudioSet(tracks);
+    const f = state.audioFilter;
+    const lang = normalizeLang(tracks[idx1 - 1]?.language);
+
+    if (kept.has(idx1)) {
+      // Mark track idx1 for deletion
+      if (kept.size === 1) {
+        if ($("optAudioMode").value !== "none") f.lastNonNoneMode = $("optAudioMode").value;
+        $("optAudioMode").value = "none";
+      } else {
+        $("optAllAudio").checked = true;
+      }
+      f.excludeTracks.add(idx1);
+    } else {
+      // Restore track idx1 to kept
+      if ($("optAudioMode").value === "none") {
+        $("optAudioMode").value = f.lastNonNoneMode || "copy";
+        $("optAllAudio").checked = true;
+        f.keepLangs.clear();
+        f.excludeLangs.clear();
+        f.excludeTracks = new Set(tracks.map((_, i) => i + 1).filter((n) => n !== idx1));
+      } else {
+        if (!$("optAllAudio").checked) {
+          $("optAllAudio").checked = true;
+          for (let n = 2; n <= tracks.length; n++) {
+            if (n !== idx1) f.excludeTracks.add(n);
+          }
+        }
+        f.excludeTracks.delete(idx1);
+        if (f.excludeLangs.has(lang)) {
+          f.excludeLangs.delete(lang);
+          tracks.forEach((t, i) => {
+            const n = i + 1;
+            if (n !== idx1 && normalizeLang(t.language) === lang) f.excludeTracks.add(n);
+          });
+        }
+        if (f.keepLangs.size > 0 && !f.keepLangs.has(lang)) {
+          f.keepLangs.add(lang);
+          tracks.forEach((t, i) => {
+            const n = i + 1;
+            if (n !== idx1 && normalizeLang(t.language) === lang) f.excludeTracks.add(n);
+          });
+        }
+      }
+    }
+    syncAllConditionalUI();
+  }
+
+  function toggleSubTrack(idx1, tracks) {
+    markCustomProfile();
+    const kept = getKeptSubSet(tracks);
+    const f = state.subFilter;
+    const lang = normalizeLang(tracks[idx1 - 1]?.language);
+    const sMode = $("optSubtitleMode").value;
+
+    if (kept.has(idx1)) {
+      // Mark subtitle track idx1 for deletion
+      if (sMode === "custom") {
+        const next = parseTrackNumsJs($("optSubtitleTracks").value).filter((n) => n !== idx1);
+        $("optSubtitleTracks").value = next.join(",");
+        if (next.length === 0) $("optSubtitleMode").value = "none";
+      } else if (kept.size === 1) {
+        $("optSubtitleMode").value = "none";
+        f.excludeTracks.add(idx1);
+      } else {
+        $("optSubtitleMode").value = "all";
+        f.excludeTracks.add(idx1);
+      }
+    } else {
+      // Restore subtitle track idx1 to kept
+      if (sMode === "none" || sMode === "scan") {
+        $("optSubtitleMode").value = "all";
+        f.keepLangs.clear();
+        f.excludeLangs.clear();
+        f.excludeTracks = new Set(tracks.map((_, i) => i + 1).filter((n) => n !== idx1));
+      } else if (sMode === "custom") {
+        const cur = new Set(parseTrackNumsJs($("optSubtitleTracks").value));
+        cur.add(idx1);
+        $("optSubtitleTracks").value = Array.from(cur).sort((a, b) => a - b).join(",");
+        f.excludeTracks.delete(idx1);
+      } else {
+        f.excludeTracks.delete(idx1);
+        if (f.excludeLangs.has(lang)) {
+          f.excludeLangs.delete(lang);
+          tracks.forEach((t, i) => {
+            const n = i + 1;
+            if (n !== idx1 && normalizeLang(t.language) === lang) f.excludeTracks.add(n);
+          });
+        }
+        if (f.keepLangs.size > 0 && !f.keepLangs.has(lang)) {
+          f.keepLangs.add(lang);
+          tracks.forEach((t, i) => {
+            const n = i + 1;
+            if (n !== idx1 && normalizeLang(t.language) === lang) f.excludeTracks.add(n);
+          });
+        }
+      }
+    }
+    syncAllConditionalUI();
+  }
+
+  function toggleAudioLang(langCode) {
+    markCustomProfile();
+    $("useMultiAudioToggle").checked = false;
+    const norm = normalizeLang(langCode);
+    const f = state.audioFilter;
+
+    if ($("optAudioMode").value === "none") {
+      $("optAudioMode").value = f.lastNonNoneMode || "copy";
+      $("optAllAudio").checked = true;
+      f.excludeTracks.clear();
+      f.excludeLangs.clear();
+      f.keepLangs = new Set([norm]);
+      syncAllConditionalUI();
+      return;
+    }
+
+    $("optAllAudio").checked = true;
+    // Remove per-track overrides for this language so the language toggle applies cleanly
+    const activeMeta = state.activeVideoPath ? state.probeCache.get(state.activeVideoPath) : null;
+    (activeMeta?.audio_tracks || []).forEach((t, idx) => {
+      if (normalizeLang(t.language) === norm) f.excludeTracks.delete(idx + 1);
+    });
+
+    if (f.keepLangs.size > 0) {
+      if (f.keepLangs.has(norm)) {
+        f.keepLangs.delete(norm);
+        if (f.keepLangs.size === 0) {
+          f.lastNonNoneMode = $("optAudioMode").value;
+          $("optAudioMode").value = "none";
+        }
+      } else {
+        f.keepLangs.add(norm);
+      }
+    } else {
+      if (f.excludeLangs.has(norm)) f.excludeLangs.delete(norm);
+      else f.excludeLangs.add(norm);
+    }
+    syncAllConditionalUI();
+  }
+
+  function toggleSubLang(langCode) {
+    markCustomProfile();
+    const norm = normalizeLang(langCode);
+    const f = state.subFilter;
+
+    if ($("optSubtitleMode").value === "none" || $("optSubtitleMode").value === "scan") {
+      $("optSubtitleMode").value = "all";
+      f.excludeTracks.clear();
+      f.excludeLangs.clear();
+      f.keepLangs = new Set([norm]);
+      syncAllConditionalUI();
+      return;
+    }
+
+    if ($("optSubtitleMode").value === "custom") {
+      $("optSubtitleMode").value = "all";
+      $("optSubtitleTracks").value = "";
+    }
+
+    const activeMeta = state.activeVideoPath ? state.probeCache.get(state.activeVideoPath) : null;
+    (activeMeta?.subtitle_tracks || []).forEach((t, idx) => {
+      if (normalizeLang(t.language) === norm) f.excludeTracks.delete(idx + 1);
+    });
+
+    if (f.keepLangs.size > 0) {
+      if (f.keepLangs.has(norm)) {
+        f.keepLangs.delete(norm);
+        if (f.keepLangs.size === 0) $("optSubtitleMode").value = "none";
+      } else {
+        f.keepLangs.add(norm);
+      }
+    } else {
+      if (f.excludeLangs.has(norm)) f.excludeLangs.delete(norm);
+      else f.excludeLangs.add(norm);
+    }
+    syncAllConditionalUI();
+  }
+
+  function setAudioQuickFilter(preset) {
+    markCustomProfile();
+    $("useMultiAudioToggle").checked = false;
+    const f = state.audioFilter;
+    f.excludeTracks.clear();
+    f.keepLangs.clear();
+    f.excludeLangs.clear();
+
+    if (preset === "none") {
+      if ($("optAudioMode").value !== "none") f.lastNonNoneMode = $("optAudioMode").value;
+      $("optAudioMode").value = "none";
+    } else {
+      if ($("optAudioMode").value === "none") {
+        $("optAudioMode").value = f.lastNonNoneMode || "copy";
+      }
+      $("optAllAudio").checked = true;
+      if (preset === "de") f.keepLangs = new Set(["deu"]);
+      else if (preset === "deen") f.keepLangs = new Set(["deu", "eng"]);
+    }
+    syncAllConditionalUI();
+  }
+
+  function setSubQuickFilter(preset) {
+    markCustomProfile();
+    const f = state.subFilter;
+    f.excludeTracks.clear();
+    f.keepLangs.clear();
+    f.excludeLangs.clear();
+    $("optSubtitleTracks").value = "";
+
+    if (preset === "none") {
+      $("optSubtitleMode").value = "none";
+    } else {
+      $("optSubtitleMode").value = "all";
+      if (preset === "de") f.keepLangs = new Set(["deu"]);
+      else if (preset === "deen") f.keepLangs = new Set(["deu", "eng"]);
+    }
+    syncAllConditionalUI();
+  }
+
+  function collectDetectedLanguages(trackKey) {
+    const counts = new Map();
+    const paths = state.selectedFiles.size > 0
+      ? Array.from(state.selectedFiles.keys())
+      : (state.activeVideoPath ? [state.activeVideoPath] : []);
+    for (const p of paths) {
+      const m = state.probeCache.get(p);
+      if (!m) continue;
+      for (const t of m[trackKey] || []) {
+        const norm = normalizeLang(t.language);
+        counts.set(norm, (counts.get(norm) || 0) + 1);
+      }
+    }
+    if (counts.size === 0) {
+      for (const code of COMMON_BATCH_LANGS) counts.set(code, 0);
+    }
+    return counts;
+  }
+
+  function estimateSourceAudioBytesJs(track, dur) {
+    if (track.size_bytes && track.size_bytes > 0) return track.size_bytes;
+    if (track.bitrate && track.bitrate > 0 && dur > 0) return Math.round((track.bitrate * dur) / 8);
+    const codec = String(track.codec || "").toLowerCase();
+    const ch = Number(track.channels || 2);
+    let kbps = ch >= 6 ? 256 : 160;
+    if (["truehd", "mlp", "pcm_s16le", "pcm_s24le", "flac"].includes(codec)) kbps = ch >= 6 ? 2600 : 1000;
+    else if (codec.includes("dts")) kbps = ch >= 6 ? 1509 : 768;
+    else if (codec === "eac3" || codec === "ac3") kbps = ch >= 6 ? 448 : 192;
+    return Math.round((kbps * 1000 * Math.max(1, dur)) / 8);
+  }
+
+  function estimateSourceSubBytesJs(track, dur) {
+    if (track.size_bytes && track.size_bytes > 0) return track.size_bytes;
+    const codec = String(track.codec || "").toLowerCase();
+    const kbps = ["hdmv_pgs_subtitle", "pgssub", "dvd_subtitle", "vobsub"].includes(codec) ? 32 : 0.8;
+    return Math.round((kbps * 1000 * Math.max(1, dur)) / 8);
+  }
+
+  function estimateClientFinalSizeBytes(meta, opts) {
+    const inputSize = Number(meta?.size || 0);
+    if (!meta || inputSize <= 0) return null;
+
+    const rawDur = Number(meta.duration || 0);
+    let effDur = rawDur;
+    if (rawDur > 0 && opts.range_mode === "seconds" && opts.range_end) {
+      const req = Number(opts.range_end);
+      if (req > 0) effDur = Math.min(rawDur, req);
+    }
+    const durRatio = rawDur > 0 && effDur > 0 ? effDur / rawDur : 1;
+
+    const srcAudio = meta.audio_tracks || [];
+    const srcSubs = meta.subtitle_tracks || [];
+    const origAudioList = rawDur > 0 ? srcAudio.map((t) => estimateSourceAudioBytesJs(t, rawDur)) : [];
+    const origAudioTotal = Math.min(
+      Math.round(inputSize * 0.75),
+      origAudioList.reduce((a, b) => a + b, 0)
+    );
+    const origSubList = rawDur > 0 ? srcSubs.map((s) => estimateSourceSubBytesJs(s, rawDur)) : [];
+    const origSubTotal = Math.min(
+      Math.round(inputSize * 0.2),
+      origSubList.reduce((a, b) => a + b, 0)
+    );
+
+    // Target Audio
+    let targetAudioBytes = 0;
+    if (opts.use_handbrake_preset) {
+      targetAudioBytes = effDur > 0 ? Math.round((160000 * effDur) / 8) : Math.round(inputSize * 0.04);
+    } else if (opts.audio_tracks && opts.audio_tracks.length > 0) {
+      for (const cfg of opts.audio_tracks) {
+        if (String(cfg.codec).startsWith("copy")) {
+          const tIdx = Math.max(0, (Number(cfg.source_track) || 1) - 1);
+          if (tIdx < origAudioList.length) targetAudioBytes += Math.round(origAudioList[tIdx] * durRatio);
+          else if (effDur > 0) targetAudioBytes += Math.round((384000 * effDur) / 8);
+        } else if (String(cfg.codec).startsWith("flac")) {
+          if (effDur > 0) targetAudioBytes += Math.round((900000 * effDur) / 8);
+        } else if (effDur > 0) {
+          targetAudioBytes += Math.round(((Number(cfg.bitrate) || 160) * 1000 * effDur) / 8);
+        }
+      }
+    } else if (opts.audio_mode !== "none") {
+      const keptSet = getKeptAudioSet(srcAudio);
+      if (keptSet.size > 0 || srcAudio.length === 0) {
+        const count = srcAudio.length > 0 ? keptSet.size : 1;
+        if (opts.audio_mode === "copy") {
+          if (origAudioList.length > 0) {
+            for (const idx1 of keptSet) {
+              if (idx1 >= 1 && idx1 <= origAudioList.length) {
+                targetAudioBytes += Math.round(origAudioList[idx1 - 1] * durRatio);
+              }
+            }
+          } else if (effDur > 0) {
+            targetAudioBytes = Math.round((256000 * count * effDur) / 8);
+          }
+        } else {
+          const kbpsMap = { aac_128: 128, aac_192: 192, opus_128: 128, ac3_384: 384 };
+          const kbps = kbpsMap[opts.audio_mode] || 160;
+          targetAudioBytes =
+            effDur > 0
+              ? Math.round((kbps * 1000 * count * effDur) / 8)
+              : Math.round(inputSize * 0.04 * count * durRatio);
+        }
+      }
+    }
+
+    // Target Subtitles
+    let targetSubBytes = 0;
+    if (!opts.use_handbrake_preset && origSubList.length > 0) {
+      if (opts.subtitle_mode === "scan") {
+        targetSubBytes = Math.round(origSubTotal * 0.25 * durRatio);
+      } else {
+        const keptSubs = getKeptSubSet(srcSubs);
+        for (const idx1 of keptSubs) {
+          if (idx1 >= 1 && idx1 <= origSubList.length) {
+            targetSubBytes += Math.round(origSubList[idx1 - 1] * durRatio);
+          }
+        }
+      }
+    }
+
+    // Target Video
+    const origVideoBytes = Math.max(Math.round(inputSize * 0.15), inputSize - origAudioTotal - origSubTotal);
+    let targetVideoBytes = 0;
+    if (!opts.use_handbrake_preset && opts.quality_mode === "bitrate" && effDur > 0) {
+      targetVideoBytes = Math.round(((opts.video_bitrate_kbps || 2500) * 1000 * effDur) / 8);
+    } else {
+      const enc = opts.use_handbrake_preset ? "x264" : opts.video_encoder;
+      const effMap = {
+        svt_av1: 0.45, svt_av1_10bit: 0.44, qsv_av1: 0.52, vaapi_av1: 0.53, nvenc_av1: 0.50,
+        x265: 0.56, x265_10bit: 0.54, x265_12bit: 0.55, qsv_h265: 0.65, vaapi_h265: 0.66, nvenc_h265: 0.64,
+        VP9: 0.62, x264: 0.94, x264_10bit: 0.92, qsv_h264: 1.03, vaapi_h264: 1.05, nvenc_h264: 1.02,
+        VP8: 1.08, mpeg4: 1.35, mpeg2: 1.70,
+      };
+      const targetEff = effMap[enc] || 0.60;
+      const srcCodec = String(meta.video_codec || "").toLowerCase();
+      const srcEff = srcCodec.includes("av1")
+        ? 0.48
+        : ["hevc", "h265", "vp9"].includes(srcCodec)
+        ? 0.60
+        : ["mpeg2video", "mpeg4", "msmpeg4v3", "vc1", "wmv3"].includes(srcCodec)
+        ? 1.55
+        : 1.0;
+
+      const neutralRf = enc.includes("av1") ? 28.0 : enc.includes("265") || enc === "VP9" ? 23.0 : 21.0;
+      const rf = opts.use_handbrake_preset ? 22.0 : Number(opts.rf ?? 24);
+      const rfFactor = Math.pow(2.0, (neutralRf - rf) / 6.0);
+
+      let resFactor = 1.0;
+      const origW = Number(meta.width || 0);
+      const origH = Number(meta.height || 0);
+      const boundsMap = {
+        "4320p": [7680, 4320], "2160p": [3840, 2160], "1440p": [2560, 1440],
+        "1080p": [1920, 1080], "720p": [1280, 720], "576p": [1024, 576], "480p": [854, 480],
+      };
+      const maxRes = opts.use_handbrake_preset ? "1080p" : opts.max_resolution;
+      if (origW > 0 && origH > 0) {
+        let bw = origW;
+        let bh = origH;
+        if (maxRes === "custom") {
+          bw = opts.custom_width || origW;
+          bh = opts.custom_height || origH;
+        } else if (boundsMap[maxRes]) {
+          [bw, bh] = boundsMap[maxRes];
+        }
+        const scale = Math.min(1.0, bw / origW, bh / origH);
+        if (scale < 1.0) resFactor = Math.pow(scale * scale, 0.85);
+      }
+
+      let fpsFactor = 1.0;
+      const origFps = Number(meta.fps || 0);
+      const tfpsOpt = opts.use_handbrake_preset ? "30" : opts.framerate;
+      if (origFps > 0 && tfpsOpt !== "same") {
+        const tfps = Number(tfpsOpt);
+        if (tfps > 0 && tfps < origFps) fpsFactor = Math.pow(tfps / origFps, 0.75);
+      }
+
+      const presetMap = {
+        ultrafast: 1.22, superfast: 1.14, veryfast: 1.08, faster: 1.04, fast: 1.02,
+        medium: 1.0, slow: 0.95, slower: 0.92, veryslow: 0.90, placebo: 0.89,
+      };
+      const presetFactor = presetMap[opts.use_handbrake_preset ? "fast" : opts.encoder_preset] || 1.0;
+
+      let baseVideoBytes = origVideoBytes * durRatio;
+      if (origW > 0 && origH > 0 && rawDur > 0) {
+        const origBps = (origVideoBytes * 8.0) / rawDur;
+        const refBps = origW * origH * (origFps > 0 ? origFps : 24.0) * 0.10 * srcEff;
+        const blendedBps = Math.sqrt(Math.max(1.0, origBps) * Math.max(1.0, refBps));
+        baseVideoBytes = (blendedBps * effDur) / 8.0;
+      }
+      targetVideoBytes = Math.round(
+        baseVideoBytes * (targetEff / srcEff) * rfFactor * resFactor * fpsFactor * presetFactor
+      );
+    }
+
+    const overhead = Math.round((targetVideoBytes + targetAudioBytes + targetSubBytes) * 0.006) + 32768;
+    return Math.max(65536, targetVideoBytes + targetAudioBytes + targetSubBytes + overhead);
+  }
   const $ = (id) => document.getElementById(id);
 
   function escapeHtml(str) {
@@ -262,6 +918,10 @@
     $("optAudioSamplerate").value = "auto";
     $("optAudioGain").value = "0";
     $("optAudioDrc").value = "0";
+    state.audioFilter.excludeTracks.clear();
+    state.audioFilter.keepLangs.clear();
+    state.audioFilter.excludeLangs.clear();
+    state.audioFilter.lastNonNoneMode = "copy";
 
     $("optSubtitleTracks").value = "";
     $("optSubtitleBurnTrack").value = "";
@@ -269,6 +929,9 @@
     $("optSubtitleBurned").checked = false;
     $("optExternalSrt").value = "";
     $("optExternalSrtLang").value = "deu";
+    state.subFilter.excludeTracks.clear();
+    state.subFilter.keepLangs.clear();
+    state.subFilter.excludeLangs.clear();
 
     $("optIncludeChapters").checked = true;
     $("optKeepMetadata").checked = true;
@@ -619,10 +1282,324 @@
     });
   }
 
+  function renderLangFilterBar(barEl, trackKey, filterObj, modeIsNone, onToggleLang) {
+    const langCounts = collectDetectedLanguages(trackKey);
+    barEl.innerHTML = "";
+    const label = document.createElement("span");
+    label.className = "lang-filter-title";
+    label.textContent = "Sprachen (klicken zum Löschen/Behalten):";
+    barEl.appendChild(label);
+
+    for (const [code, cnt] of langCounts.entries()) {
+      const kept = isLangKeptInFilter(filterObj, modeIsNone, code);
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = `lang-chip ${kept ? "" : "is-deleted"}`;
+      const disp = LANG_LABELS[code] ? `${code.toUpperCase()} (${LANG_LABELS[code]})` : code.toUpperCase();
+      const countSuffix = cnt > 0 ? ` · ${cnt}` : "";
+      btn.textContent = `${kept ? "✓" : "🗑"} ${disp}${countSuffix}`;
+      btn.title = kept
+        ? `Klicken, um alle ${disp}-Spuren zu löschen`
+        : `Klicken, um ${disp}-Spuren wieder zu behalten`;
+      btn.addEventListener("click", () => onToggleLang(code));
+      barEl.appendChild(btn);
+    }
+  }
+
+  function updateTabBadge(elId, keptCount, totalCount, hasActiveFilter) {
+    const el = $(elId);
+    if (!el) return;
+    if (totalCount > 0) {
+      const deletedCount = totalCount - keptCount;
+      el.classList.remove("hidden");
+      el.classList.toggle("has-del", deletedCount > 0);
+      el.textContent = deletedCount > 0 ? `${keptCount}/${totalCount}` : `${totalCount}`;
+    } else if (hasActiveFilter) {
+      el.classList.remove("hidden");
+      el.classList.add("has-del");
+      el.textContent = "Filter";
+    } else {
+      el.classList.add("hidden");
+    }
+  }
+
+  function renderTrackPickers(meta) {
+    const origAudioTracks = meta?.audio_tracks || [];
+    const origSubTracks = meta?.subtitle_tracks || [];
+    const audioNone = !$("useMultiAudioToggle").checked && $("optAudioMode").value === "none";
+    const subNone = $("optSubtitleMode").value === "none";
+
+    // Language filter bars (always usable, even across multi-file folder selections!)
+    renderLangFilterBar($("audioLangBar"), "audio_tracks", state.audioFilter, audioNone, toggleAudioLang);
+    renderLangFilterBar($("subLangBar"), "subtitle_tracks", state.subFilter, subNone, toggleSubLang);
+
+    const keptAudio = getKeptAudioSet(origAudioTracks);
+    const keptSubs = getKeptSubSet(origSubTracks);
+
+    const hasAudioLangRule =
+      audioNone ||
+      state.audioFilter.keepLangs.size > 0 ||
+      state.audioFilter.excludeLangs.size > 0 ||
+      state.audioFilter.excludeTracks.size > 0;
+    const hasSubLangRule =
+      subNone ||
+      state.subFilter.keepLangs.size > 0 ||
+      state.subFilter.excludeLangs.size > 0 ||
+      state.subFilter.excludeTracks.size > 0;
+
+    updateTabBadge("tabBadgeAudio", keptAudio.size, origAudioTracks.length, hasAudioLangRule);
+    updateTabBadge("tabBadgeSubs", keptSubs.size, origSubTracks.length, hasSubLangRule);
+
+    // Update counters in Audio & Subtitles headers
+    const audioCounter = $("audioTrackCounter");
+    if (origAudioTracks.length > 0) {
+      const delA = origAudioTracks.length - keptAudio.size;
+      audioCounter.textContent =
+        delA > 0
+          ? `${keptAudio.size} behalten · ${delA} gelöscht`
+          : `Alle ${origAudioTracks.length} behalten`;
+      audioCounter.className = `badge ${delA > 0 ? "badge-warn" : "badge-ok"}`;
+    } else {
+      audioCounter.textContent = audioNone
+        ? "Alle gelöscht"
+        : state.audioFilter.keepLangs.size > 0
+        ? `Nur ${Array.from(state.audioFilter.keepLangs).map((c) => c.toUpperCase()).join(", ")}`
+        : state.audioFilter.excludeLangs.size > 0
+        ? `Ohne ${Array.from(state.audioFilter.excludeLangs).map((c) => c.toUpperCase()).join(", ")}`
+        : "Alle behalten";
+      audioCounter.className = `badge ${hasAudioLangRule ? "badge-warn" : "badge-info"}`;
+    }
+
+    const subCounter = $("subTrackCounter");
+    if ($("optSubtitleMode").value === "scan") {
+      subCounter.textContent = "Foreign Audio Scan";
+      subCounter.className = "badge badge-info";
+    } else if (origSubTracks.length > 0) {
+      const delS = origSubTracks.length - keptSubs.size;
+      subCounter.textContent =
+        delS > 0
+          ? `${keptSubs.size} behalten · ${delS} gelöscht`
+          : `Alle ${origSubTracks.length} behalten`;
+      subCounter.className = `badge ${delS > 0 ? "badge-warn" : "badge-ok"}`;
+    } else {
+      subCounter.textContent = subNone
+        ? "Alle gelöscht"
+        : state.subFilter.keepLangs.size > 0
+        ? `Nur ${Array.from(state.subFilter.keepLangs).map((c) => c.toUpperCase()).join(", ")}`
+        : state.subFilter.excludeLangs.size > 0
+        ? `Ohne ${Array.from(state.subFilter.excludeLangs).map((c) => c.toUpperCase()).join(", ")}`
+        : "Alle behalten";
+      subCounter.className = `badge ${hasSubLangRule ? "badge-warn" : "badge-info"}`;
+    }
+
+    // Audio Track Rows
+    const audioListEl = $("origAudioList");
+    if (!meta) {
+      $("btnLoadAudioTracks").classList.add("hidden");
+      audioListEl.textContent =
+        "Noch kein Video ausgewählt — wähle links ein Video oder klicke oben auf Sprachen für ganze Ordner.";
+    } else if (origAudioTracks.length === 0) {
+      $("btnLoadAudioTracks").classList.add("hidden");
+      audioListEl.textContent = "Keine Tonspur in dieser Datei vorhanden.";
+    } else {
+      $("btnLoadAudioTracks").classList.remove("hidden");
+      audioListEl.innerHTML = "";
+      const dur = Number(meta.duration || 0);
+      origAudioTracks.forEach((a, idx) => {
+        const idx1 = idx + 1;
+        const isKept = keptAudio.has(idx1);
+        const row = document.createElement("div");
+        row.className = `track-pick-row ${isKept ? "is-kept" : "is-deleted"}`;
+
+        const ch = a.channel_layout || (a.channels ? `${a.channels}ch` : "");
+        const abr = formatBitrate(a.bitrate);
+        const estBytes = a.size_bytes || (dur > 0 ? estimateSourceAudioBytesJs(a, dur) : 0);
+        const sizeStr = estBytes > 0 ? `${a.size_bytes ? "" : "~"}${formatBytes(estBytes)}` : "";
+        const specs = [(a.codec || "?").toUpperCase(), ch, abr, sizeStr, a.title ? `„${a.title}“` : ""]
+          .filter(Boolean)
+          .join(" · ");
+
+        const flags = [];
+        if (a.default) flags.push("Standard");
+        if (a.forced) flags.push("Forced");
+        if (a.comment) flags.push("Kommentar");
+        if (a.hearing_impaired) flags.push("SDH");
+        const flagsHtml = flags.map((fl) => `<span class="track-flag">${escapeHtml(fl)}</span>`).join("");
+
+        row.innerHTML = `
+          <div class="track-pick-left">
+            <input type="checkbox" ${isKept ? "checked" : ""} aria-label="Tonspur #${idx1}" />
+            <span class="track-num-badge">#${idx1}</span>
+            <span class="track-lang-badge">${escapeHtml(formatLangDisplay(a.language))}</span>
+            <span class="track-pick-specs">${escapeHtml(specs)}</span>
+            ${flagsHtml}
+          </div>
+          <button type="button" class="track-toggle-btn">${isKept ? "🗑 Löschen" : "↩ Behalten"}</button>
+        `;
+        row.addEventListener("click", (e) => {
+          e.preventDefault();
+          toggleAudioTrack(idx1, origAudioTracks);
+        });
+        audioListEl.appendChild(row);
+      });
+    }
+
+    // Subtitle Track Rows
+    const subListEl = $("origSubsList");
+    if (!meta) {
+      subListEl.textContent =
+        "Noch kein Video ausgewählt — wähle links ein Video oder klicke oben auf Sprachen für ganze Ordner.";
+    } else if (origSubTracks.length === 0) {
+      subListEl.textContent = "Keine eingebetteten Untertitel in dieser Datei vorhanden.";
+    } else {
+      subListEl.innerHTML = "";
+      origSubTracks.forEach((s, idx) => {
+        const idx1 = idx + 1;
+        const isKept = keptSubs.has(idx1);
+        const row = document.createElement("div");
+        row.className = `track-pick-row ${isKept ? "is-kept" : "is-deleted"}`;
+
+        const sizeStr = s.size_bytes > 0 ? formatBytes(s.size_bytes) : "";
+        const specs = [(s.codec || "?").toUpperCase(), sizeStr, s.title ? `„${s.title}“` : ""]
+          .filter(Boolean)
+          .join(" · ");
+
+        const flags = [];
+        if (s.default) flags.push("Standard");
+        if (s.forced) flags.push("Forced");
+        if (s.hearing_impaired) flags.push("SDH");
+        if (s.comment) flags.push("Kommentar");
+        const flagsHtml = flags.map((fl) => `<span class="track-flag">${escapeHtml(fl)}</span>`).join("");
+
+        row.innerHTML = `
+          <div class="track-pick-left">
+            <input type="checkbox" ${isKept ? "checked" : ""} aria-label="Untertitel #${idx1}" />
+            <span class="track-num-badge">#${idx1}</span>
+            <span class="track-lang-badge">${escapeHtml(formatLangDisplay(s.language))}</span>
+            <span class="track-pick-specs">${escapeHtml(specs)}</span>
+            ${flagsHtml}
+          </div>
+          <button type="button" class="track-toggle-btn">${isKept ? "🗑 Löschen" : "↩ Behalten"}</button>
+        `;
+        row.addEventListener("click", (e) => {
+          e.preventDefault();
+          toggleSubTrack(idx1, origSubTracks);
+        });
+        subListEl.appendChild(row);
+      });
+    }
+
+    // Quick inline track chips right inside Step 2 Overview Card!
+    const quickPanel = $("quickTracksPanel");
+    if (!meta || (origAudioTracks.length === 0 && origSubTracks.length === 0)) {
+      quickPanel.classList.add("hidden");
+      quickPanel.innerHTML = "";
+      return;
+    }
+
+    quickPanel.classList.remove("hidden");
+    quickPanel.innerHTML = "";
+
+    if (origAudioTracks.length > 0) {
+      const aRow = document.createElement("div");
+      aRow.className = "quick-tracks-row";
+      const aLbl = document.createElement("span");
+      aLbl.className = "quick-tracks-label";
+      aLbl.textContent = "🔊 Tonspuren:";
+      aLbl.title = "Zum Audio-Tab wechseln";
+      aLbl.addEventListener("click", () => switchTab("audio"));
+      aRow.appendChild(aLbl);
+
+      const aChips = document.createElement("div");
+      aChips.className = "quick-tracks-chips";
+      origAudioTracks.forEach((a, idx) => {
+        const idx1 = idx + 1;
+        const isKept = keptAudio.has(idx1);
+        const chip = document.createElement("button");
+        chip.type = "button";
+        chip.className = `quick-track-chip ${isKept ? "" : "is-deleted"}`;
+        const lang = normalizeLang(a.language).toUpperCase();
+        const ch = a.channels ? ` ${a.channels}ch` : "";
+        const extra = a.comment ? " Komm." : a.forced ? " Forced" : "";
+        chip.textContent = `${isKept ? "✓" : "🗑"} #${idx1} ${lang} · ${(a.codec || "?").toUpperCase()}${ch}${extra}`;
+        chip.title = isKept ? `Klicken um Tonspur #${idx1} zu löschen` : `Klicken um Tonspur #${idx1} zu behalten`;
+        chip.addEventListener("click", () => toggleAudioTrack(idx1, origAudioTracks));
+        aChips.appendChild(chip);
+      });
+
+      if (origAudioTracks.length > 1) {
+        const deEnBtn = document.createElement("button");
+        deEnBtn.type = "button";
+        deEnBtn.className = "quick-track-action";
+        deEnBtn.textContent = "Nur DE+EN";
+        deEnBtn.addEventListener("click", () => setAudioQuickFilter("deen"));
+        aChips.appendChild(deEnBtn);
+      }
+      aRow.appendChild(aChips);
+      quickPanel.appendChild(aRow);
+    }
+
+    if (origSubTracks.length > 0) {
+      const sRow = document.createElement("div");
+      sRow.className = "quick-tracks-row";
+      const sLbl = document.createElement("span");
+      sLbl.className = "quick-tracks-label";
+      sLbl.textContent = "💬 Untertitel:";
+      sLbl.title = "Zum Untertitel-Tab wechseln";
+      sLbl.addEventListener("click", () => switchTab("subtitles"));
+      sRow.appendChild(sLbl);
+
+      const sChips = document.createElement("div");
+      sChips.className = "quick-tracks-chips";
+      const maxInlineSubs = 10;
+      origSubTracks.slice(0, maxInlineSubs).forEach((s, idx) => {
+        const idx1 = idx + 1;
+        const isKept = keptSubs.has(idx1);
+        const chip = document.createElement("button");
+        chip.type = "button";
+        chip.className = `quick-track-chip ${isKept ? "" : "is-deleted"}`;
+        const lang = normalizeLang(s.language).toUpperCase();
+        const extra = s.forced ? " Forced" : s.hearing_impaired ? " SDH" : "";
+        chip.textContent = `${isKept ? "✓" : "🗑"} #${idx1} ${lang}${extra}`;
+        chip.title = `${(s.codec || "?").toUpperCase()}${s.title ? " · " + s.title : ""} — Klicken zum ${isKept ? "Löschen" : "Behalten"}`;
+        chip.addEventListener("click", () => toggleSubTrack(idx1, origSubTracks));
+        sChips.appendChild(chip);
+      });
+
+      if (origSubTracks.length > maxInlineSubs) {
+        const moreBtn = document.createElement("button");
+        moreBtn.type = "button";
+        moreBtn.className = "quick-track-action";
+        moreBtn.textContent = `+${origSubTracks.length - maxInlineSubs} weitere…`;
+        moreBtn.addEventListener("click", () => switchTab("subtitles"));
+        sChips.appendChild(moreBtn);
+      }
+
+      const deEnSubBtn = document.createElement("button");
+      deEnSubBtn.type = "button";
+      deEnSubBtn.className = "quick-track-action";
+      deEnSubBtn.textContent = "Nur DE+EN";
+      deEnSubBtn.addEventListener("click", () => setSubQuickFilter("deen"));
+      sChips.appendChild(deEnSubBtn);
+
+      const dropSubBtn = document.createElement("button");
+      dropSubBtn.type = "button";
+      dropSubBtn.className = "quick-track-action";
+      dropSubBtn.textContent = "🗑 Alle weg";
+      dropSubBtn.addEventListener("click", () => setSubQuickFilter("none"));
+      sChips.appendChild(dropSubBtn);
+
+      sRow.appendChild(sChips);
+      quickPanel.appendChild(sRow);
+    }
+  }
+
   function renderOriginalComparison() {
     const relPath = state.activeVideoPath;
     const meta = relPath ? state.probeCache.get(relPath) : null;
     const opts = collectEncodeOptions();
+
+    renderTrackPickers(meta);
 
     if (!relPath) {
       $("compareEmpty").classList.remove("hidden");
@@ -630,9 +1607,6 @@
       ["video_codec", "bitrate", "fps", "resolution", "container", "duration", "chapters"].forEach((k) =>
         setOrigChip(k, "")
       );
-      $("origAudioList").textContent = "Noch kein Video ausgewählt.";
-      $("origSubsList").textContent = "Noch kein Video ausgewählt.";
-      $("btnLoadAudioTracks").classList.add("hidden");
       return;
     }
 
@@ -649,9 +1623,19 @@
       return;
     }
 
-    // Header quick stats (Original size, duration, total selected count)
+    const estFinalBytes = estimateClientFinalSizeBytes(meta, opts);
+    let estBadgeHtml = "";
+    if (estFinalBytes && meta.size > 0) {
+      const savedPct = Math.round(((meta.size - estFinalBytes) / meta.size) * 100);
+      const cls = savedPct >= 0 ? "badge-ok" : "badge-warn";
+      const signStr = savedPct >= 0 ? `-${savedPct}%` : `+${Math.abs(savedPct)}%`;
+      estBadgeHtml = `<span class="badge ${cls}" title="Geschätzte Dateigröße am Ende">→ Am Schluss: ~${formatBytes(estFinalBytes)} (${signStr})</span>`;
+    }
+
+    // Header quick stats (Original size, estimated final size, duration, total selected count)
     const quickBadges = [
-      `<span class="badge badge-info">${formatBytes(meta.size)}</span>`,
+      `<span class="badge badge-info">Original: ${formatBytes(meta.size)}</span>`,
+      estBadgeHtml,
       meta.duration ? `<span class="badge badge-muted">⏱ ${formatDuration(meta.duration)}</span>` : "",
       meta.chapter_count > 0 ? `<span class="badge badge-muted">${meta.chapter_count} Kapitel</span>` : "",
       state.selectedFiles.size > 1
@@ -679,37 +1663,6 @@
     setOrigChip("bitrate", origBr || "—");
     setOrigChip("duration", meta.duration ? formatDuration(meta.duration) : "—");
     setOrigChip("chapters", `${meta.chapter_count || 0} Kapitel`);
-
-    // Update Original Audio Box in Audio Tab
-    if (origAudioTracks.length > 0) {
-      $("btnLoadAudioTracks").classList.remove("hidden");
-      $("origAudioList").innerHTML = origAudioTracks
-        .map((a, idx) => {
-          const ch = a.channel_layout || (a.channels ? `${a.channels}ch` : "");
-          const sr = a.sample_rate ? `${(Number(a.sample_rate) / 1000).toFixed(1)} kHz` : "";
-          const abr = formatBitrate(a.bitrate);
-          const lang = a.language && a.language !== "und" ? a.language.toUpperCase() : "UND";
-          const extra = [ch, sr, abr, a.title].filter(Boolean).join(" · ");
-          return `<div><strong>#${idx + 1}</strong> ${escapeHtml((a.codec || "?").toUpperCase())} (${escapeHtml(lang)}) ${escapeHtml(extra)}</div>`;
-        })
-        .join("");
-    } else {
-      $("btnLoadAudioTracks").classList.add("hidden");
-      $("origAudioList").textContent = "Keine Tonspur erkannt.";
-    }
-
-    // Update Original Subtitles Box in Subtitles Tab
-    if (origSubTracks.length > 0) {
-      $("origSubsList").innerHTML = origSubTracks
-        .map((s, idx) => {
-          const lang = s.language && s.language !== "und" ? s.language.toUpperCase() : "UND";
-          const title = s.title ? ` · ${s.title}` : "";
-          return `<div><strong>#${idx + 1}</strong> ${escapeHtml(lang)} (${escapeHtml(s.codec || "?")})${escapeHtml(title)}</div>`;
-        })
-        .join("");
-    } else {
-      $("origSubsList").textContent = "Keine eingebetteten Untertitel vorhanden.";
-    }
 
     // Compute Target strings for Original -> Target comparison card
     const targetExt = opts.container.toUpperCase();
@@ -754,6 +1707,8 @@
       targetVideo = `${opts.video_encoder} · ${qual} (${opts.encoder_preset})`;
     }
 
+    const keptAudio = getKeptAudioSet(origAudioTracks);
+    const deletedAudioCount = Math.max(0, origAudioTracks.length - keptAudio.size);
     const origAudioSummary =
       origAudioTracks.length > 0
         ? `${origAudioTracks.length}× (${origAudioTracks
@@ -766,32 +1721,59 @@
     let audioChanged = true;
     if (opts.use_handbrake_preset) {
       targetAudio = "Laut Preset";
+    } else if (origAudioTracks.length === 0) {
+      targetAudio = "Keine";
+      audioChanged = false;
+    } else if (keptAudio.size === 0 || opts.audio_mode === "none") {
+      targetAudio = `Alle ${origAudioTracks.length} gelöscht (Stumm)`;
     } else if (opts.audio_tracks.length > 0) {
       targetAudio = `${opts.audio_tracks.length} Spur(en): ${opts.audio_tracks.map((t) => t.codec).join(", ")}`;
-    } else if (opts.audio_mode === "copy") {
-      targetAudio = opts.all_audio_tracks ? "Alle Original (Copy)" : "1. Spur Original (Copy)";
-      audioChanged = false;
     } else {
-      targetAudio = `${opts.audio_mode.replace("_", " ").toUpperCase()}${opts.all_audio_tracks ? " · Alle" : ""}`;
+      const codecTxt = opts.audio_mode === "copy" ? "Copy" : opts.audio_mode.replace("_", " ").toUpperCase();
+      if (deletedAudioCount > 0) {
+        targetAudio = `${keptAudio.size} behalten (${codecTxt}) · ${deletedAudioCount} gelöscht`;
+      } else {
+        targetAudio = `Alle ${origAudioTracks.length} (${codecTxt})`;
+        audioChanged = opts.audio_mode !== "copy";
+      }
     }
 
+    const keptSubs = getKeptSubSet(origSubTracks);
+    const deletedSubCount = Math.max(0, origSubTracks.length - keptSubs.size);
     const origSubSummary = origSubTracks.length > 0 ? `${origSubTracks.length} Spur(en)` : "Keine";
-    const subLabels = { none: "Keine", scan: "Foreign Scan", all: "Alle behalten", custom: `Spuren ${opts.subtitle_tracks || "—"}` };
-    const targetSub = opts.use_handbrake_preset ? "Laut Preset" : subLabels[opts.subtitle_mode] || opts.subtitle_mode;
+    let targetSub = "";
+    let subChanged = false;
+    if (opts.use_handbrake_preset) {
+      targetSub = "Laut Preset";
+      subChanged = true;
+    } else if (origSubTracks.length === 0) {
+      targetSub = "Keine";
+    } else if (opts.subtitle_mode === "scan") {
+      targetSub = "Foreign Scan";
+      subChanged = true;
+    } else if (keptSubs.size === 0 || opts.subtitle_mode === "none") {
+      targetSub = `Alle ${origSubTracks.length} gelöscht`;
+      subChanged = true;
+    } else if (deletedSubCount > 0) {
+      targetSub = `${keptSubs.size} behalten · ${deletedSubCount} gelöscht`;
+      subChanged = true;
+    } else {
+      targetSub = `Alle ${origSubTracks.length} behalten`;
+    }
 
     const rows = [
       { label: "Auflösung", orig: origRes, target: targetRes, changed: resChanged },
       { label: "Framerate", orig: origFps, target: targetFps, changed: fpsChanged },
       { label: "Video-Codec & Qualität", orig: origVideoStr, target: targetVideo, changed: true },
       { label: "Container", orig: origExt, target: targetExt, changed: extChanged },
-      { label: "Audio", orig: origAudioSummary, target: targetAudio, changed: audioChanged },
-      { label: "Untertitel", orig: origSubSummary, target: targetSub, changed: opts.subtitle_mode !== "all" },
+      { label: "Audio (Klick → Details)", orig: origAudioSummary, target: targetAudio, changed: audioChanged, gotoTab: "audio" },
+      { label: "Untertitel (Klick → Details)", orig: origSubSummary, target: targetSub, changed: subChanged, gotoTab: "subtitles" },
     ];
 
     $("compareGrid").innerHTML = rows
       .map(
         (r) => `
-        <div class="compare-item">
+        <div class="compare-item" ${r.gotoTab ? `data-goto-tab="${r.gotoTab}" style="cursor:pointer;"` : ""}>
           <div class="compare-label">${escapeHtml(r.label)}</div>
           <div class="compare-values">
             <span class="val-orig">${escapeHtml(r.orig)}</span>
@@ -803,32 +1785,58 @@
       )
       .join("");
 
+    $("compareGrid").querySelectorAll("[data-goto-tab]").forEach((el) => {
+      el.addEventListener("click", () => switchTab(el.dataset.gotoTab));
+    });
+
     // Render Jellyfin Preservation Status Bar
+    const userFilteredAudio =
+      state.audioFilter.excludeTracks.size > 0 ||
+      state.audioFilter.keepLangs.size > 0 ||
+      state.audioFilter.excludeLangs.size > 0 ||
+      opts.audio_mode === "none";
     const audioSafe =
       origAudioTracks.length <= 1 ||
-      opts.all_audio_tracks ||
-      opts.audio_tracks.length >= origAudioTracks.length;
-    const hasBitmapOrAssSub = origSubTracks.some((s) =>
-      ["hdmv_pgs_subtitle", "dvd_subtitle", "ass", "ssa", "pgssub", "vobsub"].includes((s.codec || "").toLowerCase())
+      keptAudio.size >= origAudioTracks.length ||
+      userFilteredAudio;
+
+    const keptBitmapOrAss = origSubTracks.some(
+      (s, idx) =>
+        keptSubs.has(idx + 1) &&
+        ["hdmv_pgs_subtitle", "dvd_subtitle", "ass", "ssa", "pgssub", "vobsub"].includes(
+          (s.codec || "").toLowerCase()
+        )
     );
-    const subSafe =
-      origSubTracks.length === 0 ||
-      (opts.subtitle_mode === "all" && (!hasBitmapOrAssSub || opts.container === "mkv"));
+    const subContainerProblem = keptBitmapOrAss && opts.container !== "mkv";
+    const userFilteredSubs =
+      state.subFilter.excludeTracks.size > 0 ||
+      state.subFilter.keepLangs.size > 0 ||
+      state.subFilter.excludeLangs.size > 0 ||
+      opts.subtitle_mode === "none";
+    const subSafe = origSubTracks.length === 0 || (!subContainerProblem && (keptSubs.size === origSubTracks.length || userFilteredSubs));
+
     const metaSafe = opts.include_chapters && opts.keep_metadata;
     const dateSafe = opts.preserve_timestamps;
     const allJellyfinSafe = !opts.use_handbrake_preset && audioSafe && subSafe && metaSafe && dateSafe;
 
+    const jfAudioBadge =
+      deletedAudioCount > 0 && userFilteredAudio
+        ? `<span class="badge badge-info">🔊 ${keptAudio.size}/${origAudioTracks.length} Ton (${deletedAudioCount} gelöscht)</span>`
+        : `<span class="badge ${audioSafe ? "badge-ok" : "badge-warn"}">${audioSafe ? "✓" : "⚠"} ${
+            audioSafe ? "Alle Tonspuren" : `Nur ${keptAudio.size}/${origAudioTracks.length} Tonspuren`
+          }</span>`;
+
+    const jfSubBadge = subContainerProblem
+      ? `<span class="badge badge-warn">⚠ MKV nötig für PGS/ASS</span>`
+      : deletedSubCount > 0 && userFilteredSubs
+      ? `<span class="badge badge-info">💬 ${keptSubs.size}/${origSubTracks.length} Subs (${deletedSubCount} gelöscht)</span>`
+      : `<span class="badge ${subSafe ? "badge-ok" : "badge-warn"}">${subSafe ? "✓" : "⚠"} ${
+          subSafe ? "Untertitel OK" : "Untertitel fehlen"
+        }</span>`;
+
     const jfChips = [
-      `<span class="badge ${audioSafe ? "badge-ok" : "badge-warn"}">${audioSafe ? "✓" : "⚠"} ${
-        audioSafe ? "Alle Tonspuren" : `Nur 1/${origAudioTracks.length} Tonspuren`
-      }</span>`,
-      `<span class="badge ${subSafe ? "badge-ok" : "badge-warn"}">${subSafe ? "✓" : "⚠"} ${
-        subSafe
-          ? "Untertitel OK"
-          : hasBitmapOrAssSub && opts.container !== "mkv"
-          ? "MKV nötig für PGS/ASS"
-          : "Untertitel fehlen"
-      }</span>`,
+      jfAudioBadge,
+      jfSubBadge,
       `<span class="badge ${metaSafe ? "badge-ok" : "badge-warn"}">${metaSafe ? "✓" : "⚠"} Kapitel &amp; Metadaten</span>`,
       `<span class="badge ${dateSafe ? "badge-ok" : "badge-muted"}">${dateSafe ? "✓" : "○"} Datum stabil</span>`,
     ];
@@ -848,14 +1856,15 @@
     jfBar.querySelector("#btnFixJellyfin")?.addEventListener("click", () => {
       $("useHbPresetToggle").checked = false;
       $("optContainer").value = "mkv";
+      if ($("optAudioMode").value === "none") $("optAudioMode").value = "copy";
       $("optAllAudio").checked = true;
-      $("optSubtitleMode").value = "all";
+      if ($("optSubtitleMode").value !== "all" && !userFilteredSubs) $("optSubtitleMode").value = "all";
       $("optIncludeChapters").checked = true;
       $("optKeepMetadata").checked = true;
       $("optPreserveTimestamps").checked = true;
       $("quickProfileSelect").value = "custom";
       syncAllConditionalUI();
-      showToast("Jellyfin-Schutz aktiviert: MKV, alle Tonspuren, Untertitel, Kapitel, Metadaten & Datum", "ok");
+      showToast("Jellyfin-Schutz aktiviert: MKV, Kapitel, Metadaten & Original-Datum", "ok");
     });
   }
 
@@ -989,20 +1998,27 @@
     const meta = state.activeVideoPath ? state.probeCache.get(state.activeVideoPath) : null;
     const tracks = meta?.audio_tracks || [];
     if (tracks.length === 0) return;
-    state.audioTracks = tracks.map((t, i) => ({
-      source_track: String(i + 1),
-      codec: "av_aac",
-      bitrate: (t.channels || 2) > 2 ? 320 : 160,
-      mixdown: (t.channels || 2) >= 6 ? "5point1" : "stereo",
-      samplerate: "auto",
-      gain: 0,
-      drc: 0,
-      name: t.title || (t.language && t.language !== "und" ? t.language.toUpperCase() : ""),
-    }));
+    const kept = getKeptAudioSet(tracks);
+    const chosenIndices = kept.size > 0 ? Array.from(kept) : tracks.map((_, idx) => idx + 1);
+    const preferCopy = $("optAudioMode").value === "copy";
+
+    state.audioTracks = chosenIndices.map((idx1) => {
+      const t = tracks[idx1 - 1] || {};
+      return {
+        source_track: String(idx1),
+        codec: preferCopy ? "copy" : "av_aac",
+        bitrate: (t.channels || 2) > 2 ? 320 : 160,
+        mixdown: (t.channels || 2) >= 6 ? "5point1" : "stereo",
+        samplerate: "auto",
+        gain: 0,
+        drc: 0,
+        name: t.title || (t.language && t.language !== "und" ? t.language.toUpperCase() : ""),
+      };
+    });
     $("useMultiAudioToggle").checked = true;
     renderAudioTracksTable();
     syncAllConditionalUI();
-    showToast(`${tracks.length} Original-Tonspur(en) übernommen`, "ok");
+    showToast(`${state.audioTracks.length} behaltene Tonspur(en) in Tabelle übernommen`, "ok");
   }
 
   // ---------- Compression Settings UI ----------
@@ -1149,6 +2165,10 @@
 
       audio_mode: $("optAudioMode").value,
       all_audio_tracks: $("optAllAudio").checked,
+      audio_exclude_tracks: Array.from(state.audioFilter.excludeTracks).sort((a, b) => a - b).join(","),
+      audio_keep_langs: Array.from(state.audioFilter.keepLangs),
+      audio_exclude_langs: Array.from(state.audioFilter.excludeLangs),
+      audio_fallback_first: true,
       audio_mixdown: $("optAudioMixdown").value,
       audio_samplerate: $("optAudioSamplerate").value,
       audio_gain: Number($("optAudioGain").value) || 0,
@@ -1157,6 +2177,9 @@
 
       subtitle_mode: $("optSubtitleMode").value,
       subtitle_tracks: $("optSubtitleTracks").value.trim(),
+      subtitle_exclude_tracks: Array.from(state.subFilter.excludeTracks).sort((a, b) => a - b).join(","),
+      subtitle_keep_langs: Array.from(state.subFilter.keepLangs),
+      subtitle_exclude_langs: Array.from(state.subFilter.excludeLangs),
       subtitle_forced: $("optSubtitleForced").checked,
       subtitle_burned: $("optSubtitleBurned").checked,
       subtitle_burn_track: burnTrackVal ? Number(burnTrackVal) : null,
@@ -1299,6 +2322,115 @@
     }
   }
 
+  function buildJobSizeStripHtml(job) {
+    const origStr = formatBytes(job.input_size);
+
+    if (job.status === "running") {
+      const curBytes = job.current_output_size;
+      const curStr = curBytes != null && curBytes > 0 ? formatBytes(curBytes) : "0 B";
+      let estValStr = "Berechne…";
+      let estBadge = "";
+      if (job.estimated_output_size != null && job.estimated_output_size > 0) {
+        estValStr = `~${formatBytes(job.estimated_output_size)}`;
+        if (job.estimated_saved_percent != null) {
+          const smaller = job.estimated_saved_percent >= 0;
+          const pctTxt = `${smaller ? "-" : "+"}${Math.abs(job.estimated_saved_percent)}%`;
+          estBadge = `<span class="badge ${smaller ? "badge-ok" : "badge-warn"}">ca. ${escapeHtml(pctTxt)}</span>`;
+        }
+      }
+      return `
+        <div class="job-size-strip">
+          <div class="size-metric">
+            <span class="size-metric-label">Original</span>
+            <strong class="size-metric-val">${escapeHtml(origStr)}</strong>
+          </div>
+          <span class="size-sep">·</span>
+          <div class="size-metric size-metric-live">
+            <span class="size-metric-label">Aktuell (live)</span>
+            <strong class="size-metric-val">${escapeHtml(curStr)}</strong>
+          </div>
+          <span class="size-sep">→</span>
+          <div class="size-metric size-metric-est">
+            <span class="size-metric-label">Am Schluss (ca.)</span>
+            <strong class="size-metric-val">${escapeHtml(estValStr)}</strong>
+          </div>
+          ${estBadge}
+        </div>
+      `;
+    }
+
+    if (job.status === "queued" && job.estimated_output_size != null && job.estimated_output_size > 0) {
+      let estBadge = "";
+      if (job.estimated_saved_percent != null) {
+        const smaller = job.estimated_saved_percent >= 0;
+        const pctTxt = `${smaller ? "-" : "+"}${Math.abs(job.estimated_saved_percent)}%`;
+        estBadge = `<span class="badge ${smaller ? "badge-ok" : "badge-warn"}">ca. ${escapeHtml(pctTxt)}</span>`;
+      }
+      return `
+        <div class="job-size-strip">
+          <div class="size-metric">
+            <span class="size-metric-label">Original</span>
+            <strong class="size-metric-val">${escapeHtml(origStr)}</strong>
+          </div>
+          <span class="size-sep">→</span>
+          <div class="size-metric size-metric-est">
+            <span class="size-metric-label">Am Schluss (geschätzt)</span>
+            <strong class="size-metric-val">~${escapeHtml(formatBytes(job.estimated_output_size))}</strong>
+          </div>
+          ${estBadge}
+        </div>
+      `;
+    }
+
+    if (job.status === "completed" && job.output_size != null) {
+      if (job.skipped_larger) {
+        const attempted =
+          job.current_output_size && job.current_output_size > job.input_size
+            ? ` (Ergebnis wäre ${formatBytes(job.current_output_size)} gewesen)`
+            : "";
+        return `
+          <div class="job-size-strip">
+            <div class="size-metric">
+              <span class="size-metric-label">Original behalten</span>
+              <strong class="size-metric-val">${escapeHtml(origStr)}</strong>
+            </div>
+            <span class="badge badge-warn">Übersprungen${escapeHtml(attempted)}</span>
+          </div>
+        `;
+      }
+      const smaller = (job.saved_percent ?? 0) >= 0;
+      const pctTxt =
+        job.saved_percent != null
+          ? `${smaller ? "-" : "+"}${Math.abs(job.saved_percent)}%`
+          : "";
+      const savedBytesTxt =
+        job.saved_bytes != null && job.saved_bytes > 0 ? ` (-${formatBytes(job.saved_bytes)})` : "";
+      return `
+        <div class="job-size-strip">
+          <div class="size-metric">
+            <span class="size-metric-label">Original</span>
+            <strong class="size-metric-val">${escapeHtml(origStr)}</strong>
+          </div>
+          <span class="size-sep">→</span>
+          <div class="size-metric size-metric-done">
+            <span class="size-metric-label">Endgröße</span>
+            <strong class="size-metric-val">${escapeHtml(formatBytes(job.output_size))}</strong>
+          </div>
+          ${pctTxt ? `<span class="badge ${smaller ? "badge-ok" : "badge-warn"}">${escapeHtml(pctTxt + savedBytesTxt)}</span>` : ""}
+        </div>
+      `;
+    }
+
+    return `
+      <div class="job-size-strip">
+        <div class="size-metric">
+          <span class="size-metric-label">Original</span>
+          <strong class="size-metric-val">${escapeHtml(origStr)}</strong>
+        </div>
+      </div>
+    `;
+  }
+
   function buildJobCard(job) {
     const card = document.createElement("div");
     card.className = `job-card status-${job.status}`;
@@ -1309,16 +2441,6 @@
       : `${(opt.video_encoder || "x265").toUpperCase()} · ${
           opt.quality_mode === "bitrate" ? `${opt.video_bitrate_kbps}k` : `RF ${opt.rf ?? 24}`
         } · ${(opt.container || "mp4").toUpperCase()}`;
-
-    let sizeSummary = `Original: ${formatBytes(job.input_size)}`;
-    if (job.status === "completed" && job.output_size != null) {
-      if (job.skipped_larger) {
-        sizeSummary += ` → Übersprungen (Original behalten)`;
-      } else {
-        const pct = job.saved_percent != null ? ` (${job.saved_percent >= 0 ? "-" : "+"}${Math.abs(job.saved_percent)}%)` : "";
-        sizeSummary += ` → <strong>${formatBytes(job.output_size)}</strong> <span class="badge badge-ok">${escapeHtml(pct.trim())}</span>`;
-      }
-    }
 
     const progressPct = job.status === "completed" ? 100 : Math.max(0, Math.min(100, job.progress || 0));
     const showProgress = job.status === "running" || job.status === "queued";
@@ -1347,10 +2469,10 @@
           ? `<div class="progress-wrap"><div class="progress-bar" style="width:${progressPct}%"></div></div>`
           : ""
       }
+      ${buildJobSizeStripHtml(job)}
       <div class="job-meta-row">
         <div class="job-meta-left">
-          <span>${sizeSummary}</span>
-          ${job.note ? `<span>· ${escapeHtml(job.note)}</span>` : ""}
+          ${job.note ? `<span>${escapeHtml(job.note)}</span>` : ""}
         </div>
         <div class="job-meta-right">
           ${job.status === "running" ? `<strong>${progressPct.toFixed(1)}%</strong>` : ""}
@@ -1780,13 +2902,18 @@
           body: JSON.stringify({ path: state.currentPath, recursive: true }),
         });
         let first = null;
+        const unprobed = [];
         for (const f of res.files || []) {
           state.selectedFiles.set(f.path, { name: f.name, size: f.size || 0 });
           if (!first) first = f.path;
+          if (!state.probeCache.has(f.path) && unprobed.length < 50) {
+            unprobed.push(f.path);
+          }
         }
         if (!state.activeVideoPath && first) setActiveReferenceVideo(first);
         updateSelectionUI();
         renderFileTable();
+        if (unprobed.length > 0) batchProbeVideos(unprobed);
         showToast(`${res.count} Video(s) aus Ordner & Unterordnern ausgewählt`, "ok");
       } catch (err) {
         showToast(err.message, "err");
@@ -1798,15 +2925,19 @@
     });
 
     $("btnLoadAudioTracks").addEventListener("click", loadSourceAudioTracks);
+    $("btnAudioKeepAll").addEventListener("click", () => setAudioQuickFilter("all"));
+    $("btnAudioOnlyDe").addEventListener("click", () => setAudioQuickFilter("de"));
+    $("btnAudioOnlyDeEn").addEventListener("click", () => setAudioQuickFilter("deen"));
+    $("btnAudioDropAll").addEventListener("click", () => setAudioQuickFilter("none"));
+
+    $("btnSubKeepAll").addEventListener("click", () => setSubQuickFilter("all"));
+    $("btnSubOnlyDe").addEventListener("click", () => setSubQuickFilter("de"));
+    $("btnSubOnlyDeEn").addEventListener("click", () => setSubQuickFilter("deen"));
+    $("btnSubDropAll").addEventListener("click", () => setSubQuickFilter("none"));
 
     // 7 HandBrake Tabs
     document.querySelectorAll(".tab").forEach((tabBtn) => {
-      tabBtn.addEventListener("click", () => {
-        document.querySelectorAll(".tab").forEach((t) => t.classList.remove("active"));
-        document.querySelectorAll(".tab-content").forEach((c) => c.classList.remove("active"));
-        tabBtn.classList.add("active");
-        $(`tab-${tabBtn.dataset.tab}`).classList.add("active");
-      });
+      tabBtn.addEventListener("click", () => switchTab(tabBtn.dataset.tab));
     });
 
     $("quickProfileSelect").addEventListener("change", (e) => applyQuickProfile(e.target.value));
@@ -1835,6 +2966,20 @@
     const settingsPanel = document.querySelector(".settings-panel");
     settingsPanel.addEventListener("change", (e) => {
       if (e.target.id === "activeVideoSelect") return;
+      if (e.target.closest(".track-pick-row")) return;
+      if (e.target.id === "optAudioMode" && e.target.value !== "none") {
+        state.audioFilter.lastNonNoneMode = e.target.value;
+        const m = state.activeVideoPath ? state.probeCache.get(state.activeVideoPath) : null;
+        if (m?.audio_tracks?.length && state.audioFilter.excludeTracks.size >= m.audio_tracks.length) {
+          state.audioFilter.excludeTracks.clear();
+        }
+      }
+      if (e.target.id === "optSubtitleMode" && e.target.value === "all") {
+        const m = state.activeVideoPath ? state.probeCache.get(state.activeVideoPath) : null;
+        if (m?.subtitle_tracks?.length && state.subFilter.excludeTracks.size >= m.subtitle_tracks.length) {
+          state.subFilter.excludeTracks.clear();
+        }
+      }
       if (e.target.id !== "quickProfileSelect") {
         $("quickProfileSelect").value = "custom";
       }

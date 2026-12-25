@@ -17,9 +17,14 @@ from app.handbrake import (
     QUICK_PROFILES,
     build_ffmpeg_command,
     build_handbrake_command,
+    compute_live_estimated_size,
+    estimate_final_size_bytes,
+    normalize_lang,
     parse_ffmpeg_progress_block,
     parse_handbrake_progress,
+    resolve_audio_track_selection,
     resolve_engine,
+    resolve_subtitle_track_selection,
 )
 from app.main import app, queue_manager
 from app.media import find_ffmpeg, resolve_safe_path
@@ -44,15 +49,176 @@ class TestHandBrakeAndParsers(unittest.TestCase):
         assert parsed is not None
         self.assertEqual(parsed["percent"], 0.5)
         self.assertEqual(parsed["task"], "1 of 2")
+        self.assertFalse(parsed["is_final_pass"])
+
+        line_pass2 = "Encoding: task 2 of 2, 50.00 %"
+        parsed2 = parse_handbrake_progress(line_pass2)
+        assert parsed2 is not None
+        self.assertTrue(parsed2["is_final_pass"])
 
     def test_parse_ffmpeg_progress(self) -> None:
-        block = {"out_time_us": "5000000", "fps": "30.0", "speed": "2.0x"}
+        block = {"out_time_us": "5000000", "fps": "30.0", "speed": "2.0x", "total_size": "1048576"}
         parsed = parse_ffmpeg_progress_block(block, duration_sec=10.0)
         self.assertIsNotNone(parsed)
         assert parsed is not None
         self.assertEqual(parsed["percent"], 50.0)
         self.assertEqual(parsed["fps"], 30.0)
         self.assertEqual(parsed["eta"], "00h00m02s")
+        self.assertEqual(parsed["total_size"], 1048576)
+
+    def test_track_deletion_and_language_filtering(self) -> None:
+        self.assertEqual(normalize_lang("ger"), "deu")
+        self.assertEqual(normalize_lang("de-DE"), "deu")
+        self.assertEqual(normalize_lang("fre"), "fra")
+
+        probe_meta = {
+            "duration": 3600.0,
+            "width": 1920,
+            "height": 1080,
+            "fps": 24.0,
+            "video_codec": "h264",
+            "audio_tracks": [
+                {"codec": "eac3", "channels": 6, "language": "ger", "title": "Deutsch"},
+                {"codec": "ac3", "channels": 6, "language": "fre", "title": "Francais"},
+                {"codec": "dts", "channels": 6, "language": "eng", "title": "English"},
+                {"codec": "aac", "channels": 2, "language": "deu", "title": "Regiekommentar"},
+            ],
+            "subtitle_tracks": [
+                {"codec": "subrip", "language": "ger", "forced": True},
+                {"codec": "subrip", "language": "deu", "forced": False},
+                {"codec": "subrip", "language": "fre", "forced": False},
+                {"codec": "hdmv_pgs_subtitle", "language": "spa", "forced": False},
+                {"codec": "subrip", "language": "eng", "forced": False},
+            ],
+        }
+
+        # Delete French (#2) via language filter + delete German commentary (#4) via track exclusion
+        opts = EncodeOptions(
+            container="mkv",
+            audio_mode="copy",
+            all_audio_tracks=True,
+            audio_keep_langs=["de", "en"],
+            audio_exclude_tracks="4",
+            subtitle_mode="all",
+            subtitle_exclude_langs=["fra", "spa"],
+            subtitle_exclude_tracks="2",
+        )
+        self.assertEqual(resolve_audio_track_selection(opts, probe_meta), [1, 3])
+        self.assertEqual(resolve_subtitle_track_selection(opts, probe_meta), [1, 5])
+
+        hb_cmd = build_handbrake_command(
+            Path("/media/movie.mkv"),
+            Path("/media/out.mkv"),
+            opts,
+            "HandBrakeCLI",
+            validate_external_files=False,
+            probe_meta=probe_meta,
+        )
+        self.assertEqual(hb_cmd[hb_cmd.index("-a") + 1], "1,3")
+        self.assertEqual(hb_cmd[hb_cmd.index("-E") + 1], "copy,copy")
+        self.assertEqual(hb_cmd[hb_cmd.index("--subtitle") + 1], "1,5")
+
+        ff_cmd = build_ffmpeg_command(
+            Path("/media/movie.mkv"),
+            Path("/media/out.mkv"),
+            opts,
+            "ffmpeg",
+            validate_external_files=False,
+            probe_meta=probe_meta,
+        )
+        self.assertIn("0:a:0?", ff_cmd)
+        self.assertIn("0:a:2?", ff_cmd)
+        self.assertNotIn("0:a:1?", ff_cmd)
+        self.assertNotIn("0:a:3?", ff_cmd)
+        self.assertIn("0:s:0?", ff_cmd)
+        self.assertIn("0:s:4?", ff_cmd)
+        self.assertNotIn("0:s:2?", ff_cmd)
+
+        # Delete all audio & all subtitles
+        mute_opts = EncodeOptions(container="mkv", audio_mode="none", subtitle_mode="none")
+        hb_mute = build_handbrake_command(
+            Path("/media/movie.mkv"),
+            Path("/media/out.mkv"),
+            mute_opts,
+            "HandBrakeCLI",
+            validate_external_files=False,
+            probe_meta=probe_meta,
+        )
+        self.assertEqual(hb_mute[hb_mute.index("-a") + 1], "none")
+        self.assertEqual(hb_mute[hb_mute.index("--subtitle") + 1], "none")
+
+        ff_mute = build_ffmpeg_command(
+            Path("/media/movie.mkv"),
+            Path("/media/out.mkv"),
+            mute_opts,
+            "ffmpeg",
+            validate_external_files=False,
+            probe_meta=probe_meta,
+        )
+        self.assertIn("-an", ff_mute)
+        self.assertIn("-sn", ff_mute)
+        self.assertNotIn("-c:a", ff_mute)
+
+        # Fallback to first track if batch language filter matches nothing on an untagged file
+        untagged_meta = {"audio_tracks": [{"codec": "aac", "channels": 2, "language": "und"}]}
+        lang_only_opts = EncodeOptions(all_audio_tracks=True, audio_keep_langs=["deu"])
+        self.assertEqual(resolve_audio_track_selection(lang_only_opts, untagged_meta), [1])
+
+    def test_size_estimation_and_live_projection(self) -> None:
+        probe_meta = {
+            "duration": 7200.0,
+            "width": 1920,
+            "height": 1080,
+            "fps": 24.0,
+            "video_codec": "h264",
+            "audio_tracks": [
+                {"codec": "truehd", "channels": 8, "size_bytes": 3_000_000_000, "language": "deu"},
+                {"codec": "truehd", "channels": 8, "size_bytes": 3_000_000_000, "language": "fra"},
+            ],
+            "subtitle_tracks": [],
+        }
+        input_size = 20_000_000_000  # 20 GB
+
+        keep_all = EncodeOptions(container="mkv", video_encoder="x265", rf=23, audio_mode="copy", all_audio_tracks=True)
+        drop_fra = EncodeOptions(
+            container="mkv",
+            video_encoder="x265",
+            rf=23,
+            audio_mode="copy",
+            all_audio_tracks=True,
+            audio_exclude_langs=["fra"],
+        )
+        higher_rf = EncodeOptions(
+            container="mkv",
+            video_encoder="x265",
+            rf=28,
+            audio_mode="copy",
+            all_audio_tracks=True,
+            audio_exclude_langs=["fra"],
+        )
+
+        est_all = estimate_final_size_bytes(input_size, keep_all, probe_meta)
+        est_no_fra = estimate_final_size_bytes(input_size, drop_fra, probe_meta)
+        est_rf28 = estimate_final_size_bytes(input_size, higher_rf, probe_meta)
+        assert est_all is not None and est_no_fra is not None and est_rf28 is not None
+        # Dropping 3 GB TrueHD French track must reduce estimated size by ~3 GB
+        self.assertGreater(est_all - est_no_fra, 2_500_000_000)
+        self.assertLess(est_rf28, est_no_fra)
+
+        # Live size projection during encoding
+        # Pass 1 of 2 (0 bytes written) keeps pre-estimate
+        self.assertEqual(
+            compute_live_estimated_size(0, 50.0, pre_estimate=5_000_000_000, is_final_pass=False),
+            5_000_000_000,
+        )
+        # At 50% with 700 MB written -> ~1.4 GB final size
+        live_50 = compute_live_estimated_size(700_000_000, 50.0, pre_estimate=1_500_000_000)
+        assert live_50 is not None
+        self.assertAlmostEqual(live_50, 1_400_000_000, delta=50_000_000)
+        # Never smaller than bytes already written
+        live_99 = compute_live_estimated_size(1_390_000_000, 99.0, prev_estimate=1_400_000_000)
+        assert live_99 is not None
+        self.assertGreaterEqual(live_99, 1_390_000_000)
 
     def test_build_handbrake_command_full_gui_tabs(self) -> None:
         opts = EncodeOptions(
@@ -493,8 +659,124 @@ class TestPathSafetyAndAPI(unittest.TestCase):
         r_out_probe = self.client.get("/api/probe", params={"path": "movies/sample_small.mp4"})
         self.assertEqual(r_out_probe.status_code, 200)
         self.assertLessEqual(r_out_probe.json()["width"], 480)
+        self.assertEqual(final_job["current_output_size"], final_job["output_size"])
+        self.assertEqual(final_job["estimated_output_size"], final_job["output_size"])
 
         queue_manager.delete_job(job_id)
+
+        # 4. Multi-audio MKV: delete French audio track via language filter & verify live size fields
+        multi_mkv = sample_dir / "multi_lang.mkv"
+        proc_mkv = subprocess.run(
+            [
+                ffmpeg,
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc=duration=1.5:size=320x240:rate=24",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=440:duration=1.5",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=660:duration=1.5",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=880:duration=1.5",
+                "-map",
+                "0:v:0",
+                "-map",
+                "1:a:0",
+                "-map",
+                "2:a:0",
+                "-map",
+                "3:a:0",
+                "-metadata:s:a:0",
+                "language=deu",
+                "-metadata:s:a:1",
+                "language=fra",
+                "-metadata:s:a:2",
+                "language=eng",
+                "-c:v",
+                "libx264",
+                "-crf",
+                "14",
+                "-preset",
+                "ultrafast",
+                "-c:a",
+                "aac",
+                "-b:a",
+                "128k",
+                str(multi_mkv),
+            ],
+            capture_output=True,
+            check=False,
+        )
+        self.assertEqual(proc_mkv.returncode, 0, msg=proc_mkv.stderr.decode("utf-8", errors="ignore"))
+
+        r_preview = self.client.post(
+            "/api/command-preview",
+            json={
+                "sample_file": "movies/multi_lang.mkv",
+                "options": {
+                    "engine": "ffmpeg",
+                    "container": "mkv",
+                    "video_encoder": "x264",
+                    "rf": 28,
+                    "audio_mode": "copy",
+                    "all_audio_tracks": True,
+                    "audio_exclude_langs": ["fra"],
+                },
+            },
+        )
+        self.assertEqual(r_preview.status_code, 200)
+        prev_json = r_preview.json()
+        self.assertIsNotNone(prev_json["estimated_output_size"])
+        self.assertIn("0:a:0?", prev_json["command"])
+        self.assertIn("0:a:2?", prev_json["command"])
+        self.assertNotIn("0:a:1?", prev_json["command"])
+
+        r_job2 = self.client.post(
+            "/api/jobs",
+            json={
+                "files": ["movies/multi_lang.mkv"],
+                "options": {
+                    "engine": "ffmpeg",
+                    "container": "mkv",
+                    "video_encoder": "x264",
+                    "rf": 28,
+                    "encoder_preset": "ultrafast",
+                    "audio_mode": "copy",
+                    "all_audio_tracks": True,
+                    "audio_exclude_langs": ["fra"],
+                    "output_mode": "alongside",
+                    "filename_suffix": "_nofra",
+                    "skip_if_larger": False,
+                },
+            },
+        )
+        self.assertEqual(r_job2.status_code, 201)
+        created_job2 = r_job2.json()["created"][0]
+        self.assertIsNotNone(created_job2["estimated_output_size"])
+        job2_id = created_job2["id"]
+
+        deadline2 = time.time() + 30
+        final_job2 = None
+        while time.time() < deadline2:
+            final_job2 = self.client.get(f"/api/jobs/{job2_id}").json()
+            if final_job2["status"] in ("completed", "failed", "cancelled"):
+                break
+            time.sleep(0.2)
+
+        assert final_job2 is not None
+        self.assertEqual(final_job2["status"], "completed", msg=final_job2.get("error"))
+        r_nofra_probe = self.client.get("/api/probe", params={"path": "movies/multi_lang_nofra.mkv"}).json()
+        kept_langs = [t["language"] for t in r_nofra_probe["audio_tracks"]]
+        self.assertEqual(kept_langs, ["deu", "eng"])
+        queue_manager.delete_job(job2_id)
 
 
 if __name__ == "__main__":

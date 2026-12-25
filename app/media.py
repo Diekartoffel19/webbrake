@@ -300,6 +300,20 @@ def _parse_fps(rate_str: str | None) -> float | None:
         return None
 
 
+def _extract_mkv_tag_int(tags: dict[str, Any], key_prefix: str) -> int | None:
+    """Extract integer stream statistics from Matroska tags (e.g. BPS, NUMBER_OF_BYTES)."""
+    for k, v in tags.items():
+        k_up = str(k).upper()
+        if k_up == key_prefix or k_up.startswith(f"{key_prefix}-"):
+            try:
+                val = int(str(v).strip())
+                if val > 0:
+                    return val
+            except ValueError:
+                pass
+    return None
+
+
 def probe_video(path: Path) -> dict[str, Any]:
     """Extract video metadata with ffprobe, cached by file path, mtime, and size."""
     resolved = path.resolve()
@@ -377,9 +391,10 @@ def probe_video(path: Path) -> dict[str, Any]:
 
     for stream in data.get("streams") or []:
         ctype = stream.get("codec_type")
+        tags = stream.get("tags") or {}
+        disposition = stream.get("disposition") or {}
         if ctype == "video" and info["video_codec"] is None:
             # Ignore attached cover art images
-            disposition = stream.get("disposition") or {}
             if disposition.get("attached_pic"):
                 continue
             info["video_codec"] = stream.get("codec_name")
@@ -393,14 +408,20 @@ def probe_video(path: Path) -> dict[str, Any]:
                     info["video_bitrate"] = int(stream["bit_rate"])
                 except ValueError:
                     pass
+            if info["video_bitrate"] is None:
+                info["video_bitrate"] = _extract_mkv_tag_int(tags, "BPS")
         elif ctype == "audio":
-            tags = stream.get("tags") or {}
             audio_br = None
             if stream.get("bit_rate"):
                 try:
                     audio_br = int(stream["bit_rate"])
                 except ValueError:
                     pass
+            if audio_br is None:
+                audio_br = _extract_mkv_tag_int(tags, "BPS")
+            audio_bytes = _extract_mkv_tag_int(tags, "NUMBER_OF_BYTES")
+            if audio_bytes is None and audio_br and info["duration"]:
+                audio_bytes = int(round((audio_br * float(info["duration"])) / 8.0))
             info["audio_tracks"].append(
                 {
                     "index": stream.get("index"),
@@ -408,19 +429,40 @@ def probe_video(path: Path) -> dict[str, Any]:
                     "channels": stream.get("channels"),
                     "channel_layout": stream.get("channel_layout", ""),
                     "bitrate": audio_br,
+                    "size_bytes": audio_bytes,
                     "sample_rate": stream.get("sample_rate"),
                     "language": tags.get("language", "und"),
                     "title": tags.get("title", ""),
+                    "default": bool(disposition.get("default")),
+                    "forced": bool(disposition.get("forced")),
+                    "comment": bool(disposition.get("comment")),
+                    "hearing_impaired": bool(disposition.get("hearing_impaired")),
                 }
             )
         elif ctype == "subtitle":
-            tags = stream.get("tags") or {}
+            sub_br = None
+            if stream.get("bit_rate"):
+                try:
+                    sub_br = int(stream["bit_rate"])
+                except ValueError:
+                    pass
+            if sub_br is None:
+                sub_br = _extract_mkv_tag_int(tags, "BPS")
+            sub_bytes = _extract_mkv_tag_int(tags, "NUMBER_OF_BYTES")
+            if sub_bytes is None and sub_br and info["duration"]:
+                sub_bytes = int(round((sub_br * float(info["duration"])) / 8.0))
             info["subtitle_tracks"].append(
                 {
                     "index": stream.get("index"),
                     "codec": stream.get("codec_name"),
+                    "bitrate": sub_br,
+                    "size_bytes": sub_bytes,
                     "language": tags.get("language", "und"),
                     "title": tags.get("title", ""),
+                    "default": bool(disposition.get("default")),
+                    "forced": bool(disposition.get("forced")),
+                    "comment": bool(disposition.get("comment")),
+                    "hearing_impaired": bool(disposition.get("hearing_impaired")),
                 }
             )
 

@@ -19,6 +19,8 @@ from app.config import config
 from app.handbrake import (
     build_ffmpeg_command,
     build_handbrake_command,
+    compute_live_estimated_size,
+    estimate_final_size_bytes,
     find_handbrake_cli,
     get_ffmpeg_runtime_env,
     parse_ffmpeg_progress_block,
@@ -85,6 +87,8 @@ class QueueManager:
                         options_json TEXT NOT NULL,
                         input_size INTEGER NOT NULL DEFAULT 0,
                         output_size INTEGER,
+                        current_output_size INTEGER,
+                        estimated_output_size INTEGER,
                         progress REAL NOT NULL DEFAULT 0.0,
                         fps REAL,
                         eta TEXT,
@@ -99,6 +103,13 @@ class QueueManager:
                     )
                     """
                 )
+                existing_cols = {
+                    row["name"] for row in conn.execute("PRAGMA table_info(jobs)").fetchall()
+                }
+                if "current_output_size" not in existing_cols:
+                    conn.execute("ALTER TABLE jobs ADD COLUMN current_output_size INTEGER")
+                if "estimated_output_size" not in existing_cols:
+                    conn.execute("ALTER TABLE jobs ADD COLUMN estimated_output_size INTEGER")
                 conn.commit()
 
     def _recover_interrupted_jobs(self) -> None:
@@ -205,6 +216,8 @@ class QueueManager:
             job_id = uuid.uuid4().hex[:12]
             final_output = self._compute_final_output_path(resolved, options)
             input_size = resolved.stat().st_size
+            probe_meta = probe_video(resolved)
+            est_size = estimate_final_size_bytes(input_size, options, probe_meta)
             now = time.time()
 
             job_record = {
@@ -218,6 +231,8 @@ class QueueManager:
                 "options_json": options.model_dump_json(),
                 "input_size": input_size,
                 "output_size": None,
+                "current_output_size": None,
+                "estimated_output_size": est_size,
                 "progress": 0.0,
                 "fps": None,
                 "eta": None,
@@ -237,11 +252,13 @@ class QueueManager:
                         """
                         INSERT INTO jobs (
                             id, status, input_path, input_rel_path, filename, output_path,
-                            engine, options_json, input_size, output_size, progress, fps, eta,
+                            engine, options_json, input_size, output_size, current_output_size,
+                            estimated_output_size, progress, fps, eta,
                             error, note, command, log_tail, skipped_larger, created_at, started_at, finished_at
                         ) VALUES (
                             :id, :status, :input_path, :input_rel_path, :filename, :output_path,
-                            :engine, :options_json, :input_size, :output_size, :progress, :fps, :eta,
+                            :engine, :options_json, :input_size, :output_size, :current_output_size,
+                            :estimated_output_size, :progress, :fps, :eta,
                             :error, :note, :command, :log_tail, :skipped_larger, :created_at, :started_at, :finished_at
                         )
                         """,
@@ -356,6 +373,15 @@ class QueueManager:
         if job["status"] in ("running", "queued"):
             return job
 
+        est_size = None
+        try:
+            in_p = Path(job["input_path"])
+            opts = EncodeOptions.model_validate(job.get("options") or {})
+            meta = probe_video(in_p) if in_p.exists() else None
+            est_size = estimate_final_size_bytes(int(job.get("input_size") or 0), opts, meta)
+        except Exception:
+            pass
+
         self._update_job(
             job_id,
             status="queued",
@@ -365,6 +391,8 @@ class QueueManager:
             error=None,
             note=None,
             output_size=None,
+            current_output_size=None,
+            estimated_output_size=est_size,
             skipped_larger=0,
             started_at=None,
             finished_at=None,
@@ -425,11 +453,20 @@ class QueueManager:
 
         input_size = int(row.get("input_size") or 0)
         output_size = row.get("output_size")
+        current_output_size = row.get("current_output_size")
+        estimated_output_size = row.get("estimated_output_size")
+
         saved_bytes = None
         saved_percent = None
         if output_size is not None and input_size > 0:
             saved_bytes = input_size - int(output_size)
             saved_percent = round((saved_bytes / input_size) * 100.0, 1)
+
+        estimated_saved_bytes = None
+        estimated_saved_percent = None
+        if estimated_output_size is not None and input_size > 0:
+            estimated_saved_bytes = input_size - int(estimated_output_size)
+            estimated_saved_percent = round((estimated_saved_bytes / input_size) * 100.0, 1)
 
         return {
             "id": row["id"],
@@ -442,8 +479,12 @@ class QueueManager:
             "options": options,
             "input_size": input_size,
             "output_size": output_size,
+            "current_output_size": current_output_size,
+            "estimated_output_size": estimated_output_size,
             "saved_bytes": saved_bytes,
             "saved_percent": saved_percent,
+            "estimated_saved_bytes": estimated_saved_bytes,
+            "estimated_saved_percent": estimated_saved_percent,
             "progress": round(float(row.get("progress") or 0.0), 2),
             "fps": row.get("fps"),
             "eta": row.get("eta"),
@@ -545,6 +586,13 @@ class QueueManager:
         final_output.parent.mkdir(parents=True, exist_ok=True)
         temp_output = final_output.parent / f".webbrake_tmp_{job_id}.{options.container}"
 
+        meta = probe_video(input_path)
+        duration_sec = meta.get("duration")
+        input_size = int(job_row.get("input_size") or input_path.stat().st_size)
+        pre_estimate = job_row.get("estimated_output_size")
+        if pre_estimate is None:
+            pre_estimate = estimate_final_size_bytes(input_size, options, meta)
+
         engine = resolve_engine(
             options.engine,
             encoder=options.video_encoder,
@@ -555,7 +603,7 @@ class QueueManager:
             hb_bin = find_handbrake_cli()
             if not hb_bin:
                 raise RuntimeError("HandBrakeCLI nicht verfügbar")
-            cmd = build_handbrake_command(input_path, temp_output, options, hb_bin)
+            cmd = build_handbrake_command(input_path, temp_output, options, hb_bin, probe_meta=meta)
         else:
             ff_bin = find_ffmpeg()
             if not ff_bin:
@@ -566,12 +614,7 @@ class QueueManager:
             if env_overrides:
                 proc_env = os.environ.copy()
                 proc_env.update(env_overrides)
-            cmd = build_ffmpeg_command(input_path, temp_output, options, ff_bin)
-
-        duration_sec = None
-        if engine == "ffmpeg":
-            meta = probe_video(input_path)
-            duration_sec = meta.get("duration")
+            cmd = build_ffmpeg_command(input_path, temp_output, options, ff_bin, probe_meta=meta)
 
         log_buffer: deque[str] = deque(maxlen=150)
         with self._state_lock:
@@ -582,6 +625,8 @@ class QueueManager:
             engine=engine,
             command=_format_cmd(cmd),
             progress=0.0,
+            current_output_size=0,
+            estimated_output_size=pre_estimate,
             fps=None,
             eta=None,
             error=None,
@@ -615,6 +660,28 @@ class QueueManager:
 
         last_emit = 0.0
         ffmpeg_block: dict[str, str] = {}
+        smoothed_est: float | None = float(pre_estimate) if pre_estimate else None
+
+        def _measure_live_sizes(parsed_info: dict[str, Any]) -> tuple[int, int | None]:
+            nonlocal smoothed_est
+            disk_bytes = 0
+            try:
+                if temp_output.exists():
+                    disk_bytes = temp_output.stat().st_size
+            except OSError:
+                pass
+            ff_bytes = parsed_info.get("total_size") or 0
+            cur_bytes = max(disk_bytes, int(ff_bytes))
+            est = compute_live_estimated_size(
+                cur_bytes,
+                float(parsed_info.get("percent") or 0.0),
+                pre_estimate,
+                is_final_pass=bool(parsed_info.get("is_final_pass", True)),
+                prev_estimate=smoothed_est,
+            )
+            if est is not None:
+                smoothed_est = float(est)
+            return cur_bytes, est
 
         try:
             if proc.stdout:
@@ -640,9 +707,12 @@ class QueueManager:
                                 now = time.time()
                                 if now - last_emit >= 0.45:
                                     last_emit = now
+                                    cur_bytes, est_bytes = _measure_live_sizes(parsed)
                                     self._update_job(
                                         job_id,
                                         progress=parsed["percent"],
+                                        current_output_size=cur_bytes,
+                                        estimated_output_size=est_bytes,
                                         fps=parsed.get("fps"),
                                         eta=parsed.get("eta"),
                                         note=f"HandBrakeCLI ({parsed.get('task', '1 of 1')})",
@@ -660,9 +730,12 @@ class QueueManager:
                                     now = time.time()
                                     if parsed and (now - last_emit >= 0.45 or v == "end"):
                                         last_emit = now
+                                        cur_bytes, est_bytes = _measure_live_sizes(parsed)
                                         self._update_job(
                                             job_id,
                                             progress=parsed["percent"],
+                                            current_output_size=cur_bytes,
+                                            estimated_output_size=est_bytes,
                                             fps=parsed.get("fps"),
                                             eta=parsed.get("eta"),
                                             note="FFmpeg Kodierung",
@@ -698,6 +771,7 @@ class QueueManager:
             self._update_job(
                 job_id,
                 status="cancelled",
+                current_output_size=None,
                 eta=None,
                 fps=None,
                 note="Vom Benutzer abgebrochen",
@@ -712,6 +786,7 @@ class QueueManager:
             self._update_job(
                 job_id,
                 status="failed",
+                current_output_size=None,
                 error=err_tail,
                 eta=None,
                 fps=None,
@@ -720,7 +795,6 @@ class QueueManager:
             )
             return
 
-        input_size = int(job_row["input_size"])
         out_size = temp_output.stat().st_size
 
         # Skip if compressed file is larger than original
@@ -733,6 +807,8 @@ class QueueManager:
                 fps=None,
                 eta=None,
                 output_size=input_size,
+                current_output_size=out_size,
+                estimated_output_size=out_size,
                 skipped_larger=1,
                 note="Übersprungen: Ergebnis war größer als Original (Original behalten)",
                 log_tail=log_tail,
@@ -764,6 +840,8 @@ class QueueManager:
             fps=None,
             eta=None,
             output_size=out_size,
+            current_output_size=out_size,
+            estimated_output_size=out_size,
             output_path=str(final_output),
             note="Erfolgreich komprimiert",
             log_tail=log_tail,

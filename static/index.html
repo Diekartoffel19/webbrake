@@ -150,6 +150,7 @@
           </div>
 
           <div class="compare-grid" id="compareGrid"></div>
+          <div class="quick-tracks-panel hidden" id="quickTracksPanel"></div>
           <div class="jellyfin-bar" id="jellyfinBar"></div>
         </div>
       </div>
@@ -176,8 +177,8 @@
       <div class="tabs tabs-wrap" role="tablist">
         <button class="tab active" data-tab="video" type="button">Video</button>
         <button class="tab" data-tab="dimensions" type="button">Abmessungen</button>
-        <button class="tab" data-tab="audio" type="button">Audio</button>
-        <button class="tab" data-tab="subtitles" type="button">Untertitel</button>
+        <button class="tab" data-tab="audio" type="button">Audio <span class="tab-pill hidden" id="tabBadgeAudio"></span></button>
+        <button class="tab" data-tab="subtitles" type="button">Untertitel <span class="tab-pill hidden" id="tabBadgeSubs"></span></button>
         <button class="tab" data-tab="filters" type="button">Filter</button>
         <button class="tab" data-tab="summary" type="button">Format &amp; Bereich</button>
         <button class="tab" data-tab="output" type="button">Ausgabe</button>
@@ -522,38 +523,51 @@
         <!-- TAB: AUDIO -->
         <div class="tab-content" id="tab-audio">
           <div class="custom-only-wrap">
-            <!-- Original Audio Tracks Info Box -->
+            <!-- Interactive Audio Tracks Keep / Delete Picker -->
             <div class="source-tracks-box" id="origAudioBox">
               <div class="source-tracks-header">
-                <span>Original-Tonspuren der Quelle</span>
-                <button class="btn btn-secondary btn-xs hidden" id="btnLoadAudioTracks" type="button">🎵 In Spur-Tabelle übernehmen</button>
+                <div class="source-tracks-title">
+                  <span>Tonspuren behalten / löschen</span>
+                  <span class="badge badge-info" id="audioTrackCounter">Alle behalten</span>
+                </div>
+                <div class="track-quick-btns">
+                  <button class="btn btn-ghost btn-xs" id="btnAudioKeepAll" type="button">✓ Alle</button>
+                  <button class="btn btn-ghost btn-xs" id="btnAudioOnlyDe" type="button">Nur DE</button>
+                  <button class="btn btn-ghost btn-xs" id="btnAudioOnlyDeEn" type="button">Nur DE + EN</button>
+                  <button class="btn btn-danger btn-xs" id="btnAudioDropAll" type="button">🗑 Alle löschen</button>
+                </div>
               </div>
-              <div class="source-tracks-list" id="origAudioList">Noch kein Video ausgewählt.</div>
+              <div class="lang-filter-bar" id="audioLangBar"></div>
+              <div class="source-tracks-list" id="origAudioList">Noch kein Video ausgewählt — wähle links ein Video oder klicke oben auf Sprachen für ganze Ordner.</div>
             </div>
 
             <div class="audio-mode-bar">
               <label class="checkbox-inline">
                 <input type="checkbox" id="useMultiAudioToggle" />
-                <span><strong>Spur-Tabelle nutzen</strong> (einzelne Spuren wie in HandBrake)</span>
+                <span><strong>Erweiterte Spur-Tabelle</strong> (Codec/Bitrate pro Spur einzeln)</span>
               </label>
-              <button class="btn btn-secondary btn-xs hidden" id="btnAddAudioTrack" type="button">+ Tonspur</button>
+              <div style="display:flex;gap:0.35rem;flex-wrap:wrap;">
+                <button class="btn btn-secondary btn-xs hidden" id="btnLoadAudioTracks" type="button">🎵 Behaltene Spuren übernehmen</button>
+                <button class="btn btn-secondary btn-xs hidden" id="btnAddAudioTrack" type="button">+ Tonspur</button>
+              </div>
             </div>
 
             <div id="simpleAudioSection">
               <div class="settings-card">
                 <div class="form-group">
-                  <label for="optAudioMode">Audio-Codec &amp; Bitrate</label>
+                  <label for="optAudioMode">Audio-Codec für behaltene Tonspuren</label>
                   <select id="optAudioMode" class="select">
+                    <option value="copy">Original behalten (Passthrough / Copy)</option>
                     <option value="aac_128">AAC · 128 kbps (Standard)</option>
                     <option value="aac_192">AAC · 192 kbps (Hoch)</option>
                     <option value="opus_128">Opus · 128 kbps (Sehr effizient)</option>
                     <option value="ac3_384">AC3 · 384 kbps (Surround)</option>
-                    <option value="copy">Original behalten (Passthrough / Copy)</option>
+                    <option value="none">Kein Ton (Alle Tonspuren löschen)</option>
                   </select>
                 </div>
                 <label class="checkbox-inline">
                   <input type="checkbox" id="optAllAudio" />
-                  <span>Alle Tonspuren behalten (z. B. Deutsch + Englisch)</span>
+                  <span>Alle nicht-gelöschten Tonspuren behalten (sonst nur 1. Spur)</span>
                 </label>
               </div>
 
@@ -608,22 +622,32 @@
         <!-- TAB: UNTERTITEL (Subtitles) -->
         <div class="tab-content" id="tab-subtitles">
           <div class="custom-only-wrap">
-            <!-- Original Subtitles Info Box -->
-            <div class="source-tracks-box">
+            <!-- Interactive Subtitles Keep / Delete Picker -->
+            <div class="source-tracks-box" id="origSubsBox">
               <div class="source-tracks-header">
-                <span>Original-Untertitel der Quelle</span>
+                <div class="source-tracks-title">
+                  <span>Untertitel behalten / löschen</span>
+                  <span class="badge badge-info" id="subTrackCounter">Alle behalten</span>
+                </div>
+                <div class="track-quick-btns">
+                  <button class="btn btn-ghost btn-xs" id="btnSubKeepAll" type="button">✓ Alle</button>
+                  <button class="btn btn-ghost btn-xs" id="btnSubOnlyDe" type="button">Nur DE</button>
+                  <button class="btn btn-ghost btn-xs" id="btnSubOnlyDeEn" type="button">Nur DE + EN</button>
+                  <button class="btn btn-danger btn-xs" id="btnSubDropAll" type="button">🗑 Alle löschen</button>
+                </div>
               </div>
-              <div class="source-tracks-list" id="origSubsList">Noch kein Video ausgewählt.</div>
+              <div class="lang-filter-bar" id="subLangBar"></div>
+              <div class="source-tracks-list" id="origSubsList">Noch kein Video ausgewählt — wähle links ein Video oder klicke oben auf Sprachen für ganze Ordner.</div>
             </div>
 
             <div class="settings-card">
               <div class="form-group">
                 <label for="optSubtitleMode">Untertitel-Modus</label>
                 <select id="optSubtitleMode" class="select">
-                  <option value="none">Keine Untertitel</option>
-                  <option value="scan">Foreign Audio Scan (erzwungene Untertitel)</option>
-                  <option value="all">Alle Untertitel behalten (empfohlen bei MKV)</option>
-                  <option value="custom">Bestimmte Untertitel-Spuren auswählen</option>
+                  <option value="none">Keine Untertitel (Alle löschen)</option>
+                  <option value="scan">Foreign Audio Scan (nur erzwungene Szenen)</option>
+                  <option value="all">Alle nicht-gelöschten Untertitel behalten (empfohlen bei MKV)</option>
+                  <option value="custom">Manuelle Spur-Nummern (Komma-Liste)</option>
                 </select>
               </div>
 

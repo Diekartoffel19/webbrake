@@ -179,8 +179,13 @@ class EncodeOptions(BaseModel):
 
     # ---- Tab 5: Audio ----
     # Legacy/quick audio selector (used when audio_tracks list is empty)
-    audio_mode: Literal["aac_128", "aac_192", "opus_128", "ac3_384", "copy"] = "aac_128"
+    audio_mode: Literal["aac_128", "aac_192", "opus_128", "ac3_384", "copy", "none"] = "aac_128"
     all_audio_tracks: bool = False
+    audio_keep_tracks: str = ""  # Optional 1-based audio tracks to keep, e.g. "1,3"
+    audio_exclude_tracks: str = ""  # Optional 1-based audio tracks to delete, e.g. "2,4"
+    audio_keep_langs: list[str] = Field(default_factory=list)  # e.g. ["deu", "eng"]
+    audio_exclude_langs: list[str] = Field(default_factory=list)  # e.g. ["fra", "spa"]
+    audio_fallback_first: bool = True
     audio_mixdown: Literal["auto", "mono", "stereo", "dpl2", "5point1", "6point1", "7point1"] = "stereo"
     audio_samplerate: Literal["auto", "22.05", "24", "32", "44.1", "48"] = "auto"
     audio_gain: float = Field(default=0.0, ge=-20.0, le=20.0)
@@ -191,6 +196,9 @@ class EncodeOptions(BaseModel):
     # ---- Tab 6: Subtitles (Untertitel) ----
     subtitle_mode: Literal["all", "scan", "none", "custom"] = "all"
     subtitle_tracks: str = ""  # e.g. "1,2"
+    subtitle_exclude_tracks: str = ""  # Optional 1-based subtitle tracks to delete, e.g. "3,5"
+    subtitle_keep_langs: list[str] = Field(default_factory=list)  # e.g. ["deu", "eng"]
+    subtitle_exclude_langs: list[str] = Field(default_factory=list)  # e.g. ["fra", "spa"]
     subtitle_forced: bool = False
     subtitle_burned: bool = False
     subtitle_burn_track: int | None = Field(default=None, ge=1, le=99)

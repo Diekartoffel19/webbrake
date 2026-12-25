@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import os
 import platform
 import re
@@ -11,7 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from app.config import config
-from app.media import find_ffmpeg, resolve_safe_path
+from app.media import find_ffmpeg, probe_video, resolve_safe_path
 from app.models import EncodeOptions
 
 RESOLUTION_BOUNDS: dict[str, tuple[int, int]] = {
@@ -708,6 +709,558 @@ def _safe_srt_path(raw_path: str) -> Path | None:
     return resolved
 
 
+LANG_ALIASES: dict[str, str] = {
+    "de": "deu",
+    "deu": "deu",
+    "ger": "deu",
+    "german": "deu",
+    "deutsch": "deu",
+    "en": "eng",
+    "eng": "eng",
+    "english": "eng",
+    "englisch": "eng",
+    "fr": "fra",
+    "fra": "fra",
+    "fre": "fra",
+    "french": "fra",
+    "es": "spa",
+    "spa": "spa",
+    "spanish": "spa",
+    "it": "ita",
+    "ita": "ita",
+    "italian": "ita",
+    "ja": "jpn",
+    "jpn": "jpn",
+    "japanese": "jpn",
+    "ru": "rus",
+    "rus": "rus",
+    "russian": "rus",
+    "zh": "zho",
+    "zho": "zho",
+    "chi": "zho",
+    "chinese": "zho",
+    "nl": "nld",
+    "nld": "nld",
+    "dut": "nld",
+    "dutch": "nld",
+    "pl": "pol",
+    "pol": "pol",
+    "polish": "pol",
+    "pt": "por",
+    "por": "por",
+    "portuguese": "por",
+    "tr": "tur",
+    "tur": "tur",
+    "turkish": "tur",
+    "ko": "kor",
+    "kor": "kor",
+    "korean": "kor",
+    "ar": "ara",
+    "ara": "ara",
+    "arabic": "ara",
+    "cs": "ces",
+    "ces": "ces",
+    "cze": "ces",
+    "el": "ell",
+    "ell": "ell",
+    "gre": "ell",
+    "hu": "hun",
+    "hun": "hun",
+    "sv": "swe",
+    "swe": "swe",
+    "da": "dan",
+    "dan": "dan",
+    "fi": "fin",
+    "fin": "fin",
+    "no": "nor",
+    "nor": "nor",
+    "nb": "nor",
+    "nob": "nor",
+    "uk": "ukr",
+    "ukr": "ukr",
+    "hi": "hin",
+    "hin": "hin",
+    "th": "tha",
+    "tha": "tha",
+    "vi": "vie",
+    "vie": "vie",
+    "id": "ind",
+    "ind": "ind",
+    "ro": "ron",
+    "ron": "ron",
+    "rum": "ron",
+    "hr": "hrv",
+    "hrv": "hrv",
+    "sr": "srp",
+    "srp": "srp",
+    "bg": "bul",
+    "bul": "bul",
+    "und": "und",
+    "": "und",
+}
+
+
+def normalize_lang(code: str | None) -> str:
+    """Canonicalize 2-letter and 3-letter ISO-639 language codes (e.g. ger/de -> deu)."""
+    raw = (code or "").strip().lower()
+    if not raw:
+        return "und"
+    if raw in LANG_ALIASES:
+        return LANG_ALIASES[raw]
+    if "-" in raw or "_" in raw:
+        base = re.split(r"[-_]", raw, maxsplit=1)[0]
+        if base in LANG_ALIASES:
+            return LANG_ALIASES[base]
+    return raw
+
+
+def parse_track_numbers(raw: str) -> list[int]:
+    """Parse 1-based track list like '1,3,5-7' into deduplicated positive integers."""
+    if not raw or not raw.strip():
+        return []
+    result: list[int] = []
+    seen: set[int] = set()
+    for token in raw.split(","):
+        part = token.strip()
+        if not part:
+            continue
+        if "-" in part:
+            bounds = part.split("-", 1)
+            if bounds[0].strip().isdigit() and bounds[1].strip().isdigit():
+                start, end = int(bounds[0].strip()), int(bounds[1].strip())
+                if start > 0 and end >= start:
+                    for n in range(start, min(end, 99) + 1):
+                        if n not in seen:
+                            seen.add(n)
+                            result.append(n)
+            continue
+        if part.isdigit():
+            n = int(part)
+            if n > 0 and n not in seen:
+                seen.add(n)
+                result.append(n)
+    return result
+
+
+def _has_audio_filters(options: EncodeOptions) -> bool:
+    return bool(
+        options.audio_mode == "none"
+        or options.audio_keep_tracks.strip()
+        or options.audio_exclude_tracks.strip()
+        or any(x.strip() for x in options.audio_keep_langs)
+        or any(x.strip() for x in options.audio_exclude_langs)
+    )
+
+
+def _has_subtitle_filters(options: EncodeOptions) -> bool:
+    return bool(
+        options.subtitle_exclude_tracks.strip()
+        or any(x.strip() for x in options.subtitle_keep_langs)
+        or any(x.strip() for x in options.subtitle_exclude_langs)
+    )
+
+
+def resolve_audio_track_selection(
+    options: EncodeOptions,
+    probe_meta: dict[str, Any] | None = None,
+) -> list[int] | None:
+    """Resolve 1-based audio track indices to keep.
+
+    Returns:
+      - None: no custom track filter; use standard --all-audio / default 1st track behavior
+      - []: drop all audio tracks (-a none / -an)
+      - [1, 3, ...]: explicit 1-based source audio track numbers to include
+    """
+    if options.audio_tracks:
+        return None
+    if options.audio_mode == "none":
+        return []
+
+    keep_nums = parse_track_numbers(options.audio_keep_tracks)
+    excl_nums = set(parse_track_numbers(options.audio_exclude_tracks))
+    keep_langs = {normalize_lang(x) for x in options.audio_keep_langs if x and x.strip()}
+    excl_langs = {normalize_lang(x) for x in options.audio_exclude_langs if x and x.strip()}
+
+    if not (keep_nums or excl_nums or keep_langs or excl_langs):
+        return None
+
+    if probe_meta is not None and "audio_tracks" in probe_meta:
+        src_tracks = probe_meta.get("audio_tracks") or []
+        total = len(src_tracks)
+        if total == 0:
+            return []
+        if keep_nums:
+            candidates = [i for i in keep_nums if 1 <= i <= total]
+        elif options.all_audio_tracks or keep_langs or excl_langs or excl_nums:
+            candidates = list(range(1, total + 1))
+            if not options.all_audio_tracks and not keep_langs and not excl_langs:
+                candidates = [1]
+        else:
+            candidates = [1]
+
+        candidates = [i for i in candidates if i not in excl_nums]
+        if keep_langs:
+            candidates = [
+                i
+                for i in candidates
+                if normalize_lang(src_tracks[i - 1].get("language")) in keep_langs
+            ]
+        if excl_langs:
+            candidates = [
+                i
+                for i in candidates
+                if normalize_lang(src_tracks[i - 1].get("language")) not in excl_langs
+            ]
+
+        if not candidates and keep_langs and options.audio_fallback_first and not keep_nums:
+            fallback_pool = [
+                i
+                for i in range(1, total + 1)
+                if i not in excl_nums
+                and normalize_lang(src_tracks[i - 1].get("language")) not in excl_langs
+            ]
+            if fallback_pool:
+                candidates = [fallback_pool[0]]
+        return candidates
+
+    if keep_nums:
+        return [i for i in keep_nums if i not in excl_nums]
+    return None
+
+
+def resolve_subtitle_track_selection(
+    options: EncodeOptions,
+    probe_meta: dict[str, Any] | None = None,
+) -> list[int] | None:
+    """Resolve 1-based embedded subtitle track indices to keep.
+
+    Returns:
+      - None: use standard 'all' or 'scan' flags directly
+      - []: drop all embedded subtitle tracks (--subtitle none / -sn)
+      - [1, 2, ...]: explicit 1-based subtitle track numbers to include
+    """
+    if options.subtitle_mode == "none":
+        return []
+    if options.subtitle_mode == "scan":
+        return None
+
+    excl_nums = set(parse_track_numbers(options.subtitle_exclude_tracks))
+    keep_langs = {normalize_lang(x) for x in options.subtitle_keep_langs if x and x.strip()}
+    excl_langs = {normalize_lang(x) for x in options.subtitle_exclude_langs if x and x.strip()}
+
+    if options.subtitle_mode == "custom":
+        custom_nums = parse_track_numbers(options.subtitle_tracks)
+        if probe_meta is not None and "subtitle_tracks" in probe_meta:
+            src_subs = probe_meta.get("subtitle_tracks") or []
+            total = len(src_subs)
+            custom_nums = [i for i in custom_nums if 1 <= i <= total]
+            candidates = [i for i in custom_nums if i not in excl_nums]
+            if keep_langs:
+                candidates = [
+                    i
+                    for i in candidates
+                    if normalize_lang(src_subs[i - 1].get("language")) in keep_langs
+                ]
+            if excl_langs:
+                candidates = [
+                    i
+                    for i in candidates
+                    if normalize_lang(src_subs[i - 1].get("language")) not in excl_langs
+                ]
+            return candidates
+        return [i for i in custom_nums if i not in excl_nums]
+
+    # subtitle_mode == "all"
+    if not (excl_nums or keep_langs or excl_langs):
+        return None
+
+    if probe_meta is not None and "subtitle_tracks" in probe_meta:
+        src_subs = probe_meta.get("subtitle_tracks") or []
+        total = len(src_subs)
+        if total == 0:
+            return []
+        candidates = [i for i in range(1, total + 1) if i not in excl_nums]
+        if keep_langs:
+            candidates = [
+                i
+                for i in candidates
+                if normalize_lang(src_subs[i - 1].get("language")) in keep_langs
+            ]
+        if excl_langs:
+            candidates = [
+                i
+                for i in candidates
+                if normalize_lang(src_subs[i - 1].get("language")) not in excl_langs
+            ]
+        return candidates
+
+    return None
+
+
+def _estimate_source_audio_track_bytes(track: dict[str, Any], duration_sec: float) -> int:
+    if track.get("size_bytes") and int(track["size_bytes"]) > 0:
+        return int(track["size_bytes"])
+    if track.get("bitrate") and int(track["bitrate"]) > 0 and duration_sec > 0:
+        return int(round((int(track["bitrate"]) * duration_sec) / 8.0))
+    codec = str(track.get("codec") or "").lower()
+    channels = int(track.get("channels") or 2)
+    if codec in ("truehd", "mlp", "pcm_s16le", "pcm_s24le", "flac"):
+        kbps = 2600 if channels >= 6 else 1000
+    elif "dts" in codec:
+        kbps = 1509 if channels >= 6 else 768
+    elif codec in ("eac3", "ac3"):
+        kbps = 448 if channels >= 6 else 192
+    else:
+        kbps = 256 if channels >= 6 else 160
+    return int(round((kbps * 1000 * max(1.0, duration_sec)) / 8.0))
+
+
+def _estimate_source_sub_track_bytes(track: dict[str, Any], duration_sec: float) -> int:
+    if track.get("size_bytes") and int(track["size_bytes"]) > 0:
+        return int(track["size_bytes"])
+    codec = str(track.get("codec") or "").lower()
+    if codec in ("hdmv_pgs_subtitle", "pgssub", "dvd_subtitle", "vobsub"):
+        return int(round((32 * 1000 * max(1.0, duration_sec)) / 8.0))
+    return int(round((0.8 * 1000 * max(1.0, duration_sec)) / 8.0))
+
+
+def estimate_final_size_bytes(
+    input_size: int,
+    options: EncodeOptions,
+    probe_meta: dict[str, Any] | None = None,
+) -> int | None:
+    """Estimate expected output file size in bytes from source metadata and EncodeOptions."""
+    if input_size <= 0:
+        return None
+
+    raw_dur = float(probe_meta["duration"]) if (probe_meta and probe_meta.get("duration")) else 0.0
+    effective_dur = raw_dur
+    if raw_dur > 0 and options.range_mode == "seconds" and options.range_end.strip():
+        try:
+            req_dur = float(options.range_end.strip())
+            if req_dur > 0:
+                effective_dur = min(raw_dur, req_dur)
+        except ValueError:
+            pass
+    dur_ratio = (effective_dur / raw_dur) if (raw_dur > 0 and effective_dur > 0) else 1.0
+
+    src_audio = (probe_meta.get("audio_tracks") or []) if probe_meta else []
+    src_subs = (probe_meta.get("subtitle_tracks") or []) if probe_meta else []
+
+    orig_audio_list = [_estimate_source_audio_track_bytes(t, raw_dur) for t in src_audio] if raw_dur > 0 else []
+    orig_audio_total = min(int(input_size * 0.75), sum(orig_audio_list))
+
+    orig_sub_list = [_estimate_source_sub_track_bytes(s, raw_dur) for s in src_subs] if raw_dur > 0 else []
+    orig_sub_total = min(int(input_size * 0.2), sum(orig_sub_list))
+
+    # Target Audio Bytes
+    target_audio_bytes = 0
+    if options.use_handbrake_preset:
+        target_audio_bytes = int(round((160_000 * max(1.0, effective_dur)) / 8.0)) if effective_dur > 0 else int(input_size * 0.04)
+    elif options.audio_tracks:
+        for cfg in options.audio_tracks:
+            if cfg.codec.startswith("copy"):
+                try:
+                    t_idx = max(0, int(cfg.source_track.strip()) - 1)
+                except ValueError:
+                    t_idx = 0
+                if t_idx < len(orig_audio_list):
+                    target_audio_bytes += int(orig_audio_list[t_idx] * dur_ratio)
+                elif effective_dur > 0:
+                    target_audio_bytes += int((384_000 * effective_dur) / 8.0)
+            elif cfg.codec.startswith("flac"):
+                if effective_dur > 0:
+                    target_audio_bytes += int((900_000 * effective_dur) / 8.0)
+            else:
+                if effective_dur > 0:
+                    target_audio_bytes += int((cfg.bitrate * 1000 * effective_dur) / 8.0)
+    else:
+        audio_sel = resolve_audio_track_selection(options, probe_meta)
+        if audio_sel == [] or options.audio_mode == "none":
+            target_audio_bytes = 0
+        else:
+            if src_audio:
+                kept_idxs = (
+                    audio_sel
+                    if audio_sel is not None
+                    else (list(range(1, len(src_audio) + 1)) if options.all_audio_tracks else [1])
+                )
+            else:
+                kept_idxs = audio_sel if audio_sel is not None else [1]
+
+            if options.audio_mode == "copy":
+                if orig_audio_list:
+                    target_audio_bytes = int(
+                        sum(orig_audio_list[i - 1] for i in kept_idxs if 1 <= i <= len(orig_audio_list))
+                        * dur_ratio
+                    )
+                elif effective_dur > 0:
+                    target_audio_bytes = int((256_000 * len(kept_idxs) * effective_dur) / 8.0)
+                else:
+                    target_audio_bytes = int(input_size * 0.08 * dur_ratio)
+            else:
+                mode_kbps = {"aac_128": 128, "aac_192": 192, "opus_128": 128, "ac3_384": 384}.get(
+                    options.audio_mode, 160
+                )
+                if effective_dur > 0:
+                    target_audio_bytes = int((mode_kbps * 1000 * len(kept_idxs) * effective_dur) / 8.0)
+                else:
+                    target_audio_bytes = int(input_size * 0.04 * len(kept_idxs) * dur_ratio)
+
+    # Target Subtitle Bytes
+    target_sub_bytes = 0
+    if not options.use_handbrake_preset and orig_sub_list:
+        sub_sel = resolve_subtitle_track_selection(options, probe_meta)
+        if sub_sel == []:
+            target_sub_bytes = 0
+        elif sub_sel is None:
+            target_sub_bytes = int(orig_sub_total * dur_ratio)
+        else:
+            target_sub_bytes = int(
+                sum(orig_sub_list[i - 1] for i in sub_sel if 1 <= i <= len(orig_sub_list)) * dur_ratio
+            )
+
+    # Target Video Bytes
+    orig_video_bytes = max(int(input_size * 0.15), input_size - orig_audio_total - orig_sub_total)
+    if not options.use_handbrake_preset and options.quality_mode == "bitrate" and effective_dur > 0:
+        target_video_bytes = int((options.video_bitrate_kbps * 1000 * effective_dur) / 8.0)
+    else:
+        enc = "x264" if options.use_handbrake_preset else options.video_encoder
+        target_eff_map = {
+            "svt_av1": 0.45,
+            "svt_av1_10bit": 0.44,
+            "qsv_av1": 0.52,
+            "vaapi_av1": 0.53,
+            "nvenc_av1": 0.50,
+            "x265": 0.56,
+            "x265_10bit": 0.54,
+            "x265_12bit": 0.55,
+            "qsv_h265": 0.65,
+            "vaapi_h265": 0.66,
+            "nvenc_h265": 0.64,
+            "VP9": 0.62,
+            "x264": 0.94,
+            "x264_10bit": 0.92,
+            "qsv_h264": 1.03,
+            "vaapi_h264": 1.05,
+            "nvenc_h264": 1.02,
+            "VP8": 1.08,
+            "mpeg4": 1.35,
+            "mpeg2": 1.70,
+        }
+        target_eff = target_eff_map.get(enc, 0.60)
+
+        src_codec = str((probe_meta or {}).get("video_codec") or "").lower()
+        if "av1" in src_codec:
+            src_eff = 0.48
+        elif src_codec in ("hevc", "h265", "vp9"):
+            src_eff = 0.60
+        elif src_codec in ("mpeg2video", "mpeg4", "msmpeg4v3", "vc1", "wmv3"):
+            src_eff = 1.55
+        else:
+            src_eff = 1.00
+
+        if "av1" in enc:
+            neutral_rf = 28.0
+        elif "265" in enc or enc == "VP9":
+            neutral_rf = 23.0
+        else:
+            neutral_rf = 21.0
+
+        rf = 22.0 if options.use_handbrake_preset else float(options.rf)
+        rf_factor = math.pow(2.0, (neutral_rf - rf) / 6.0)
+
+        res_factor = 1.0
+        orig_w = int((probe_meta or {}).get("width") or 0)
+        orig_h = int((probe_meta or {}).get("height") or 0)
+        max_res = "1080p" if options.use_handbrake_preset else options.max_resolution
+        if orig_w > 0 and orig_h > 0:
+            bound_w, bound_h = orig_w, orig_h
+            if max_res == "custom":
+                bound_w = options.custom_width or orig_w
+                bound_h = options.custom_height or orig_h
+            elif max_res in RESOLUTION_BOUNDS:
+                bound_w, bound_h = RESOLUTION_BOUNDS[max_res]
+            scale = min(1.0, bound_w / orig_w, bound_h / orig_h)
+            if scale < 1.0:
+                res_factor = math.pow(scale * scale, 0.85)
+
+        fps_factor = 1.0
+        orig_fps = float((probe_meta or {}).get("fps") or 0.0)
+        target_fps_opt = "30" if options.use_handbrake_preset else options.framerate
+        if orig_fps > 0 and target_fps_opt != "same":
+            try:
+                t_fps = float(target_fps_opt)
+                if 0 < t_fps < orig_fps:
+                    fps_factor = math.pow(t_fps / orig_fps, 0.75)
+            except ValueError:
+                pass
+
+        preset_map = {
+            "ultrafast": 1.22,
+            "superfast": 1.14,
+            "veryfast": 1.08,
+            "faster": 1.04,
+            "fast": 1.02,
+            "medium": 1.00,
+            "slow": 0.95,
+            "slower": 0.92,
+            "veryslow": 0.90,
+            "placebo": 0.89,
+        }
+        preset_factor = preset_map.get("fast" if options.use_handbrake_preset else options.encoder_preset, 1.0)
+
+        base_video_bytes = float(orig_video_bytes) * dur_ratio
+        if orig_w > 0 and orig_h > 0 and raw_dur > 0:
+            orig_bps = (orig_video_bytes * 8.0) / raw_dur
+            ref_bps = orig_w * orig_h * (orig_fps if orig_fps > 0 else 24.0) * 0.10 * src_eff
+            blended_src_bps = math.sqrt(max(1.0, orig_bps) * max(1.0, ref_bps))
+            base_video_bytes = (blended_src_bps * effective_dur) / 8.0
+
+        target_video_bytes = int(
+            round(base_video_bytes * (target_eff / src_eff) * rf_factor * res_factor * fps_factor * preset_factor)
+        )
+
+    overhead = int(round((target_video_bytes + target_audio_bytes + target_sub_bytes) * 0.006)) + 32768
+    total_est = max(65536, target_video_bytes + target_audio_bytes + target_sub_bytes + overhead)
+    return total_est
+
+
+def compute_live_estimated_size(
+    current_bytes: int,
+    progress_percent: float,
+    pre_estimate: int | None = None,
+    *,
+    is_final_pass: bool = True,
+    prev_estimate: float | None = None,
+) -> int | None:
+    """Project final output file size in bytes from live bytes written and progress %."""
+    if not is_final_pass or current_bytes <= 0 or progress_percent <= 0.4:
+        return pre_estimate
+
+    pct = min(100.0, max(0.4, float(progress_percent)))
+    live_proj = float(current_bytes) / (pct / 100.0)
+
+    if pct < 5.0:
+        if pre_estimate and pre_estimate > 0:
+            w = max(0.0, min(1.0, (pct - 0.4) / 4.6))
+            blended = w * live_proj + (1.0 - w) * float(pre_estimate)
+        elif pct >= 1.5:
+            blended = live_proj
+        else:
+            return pre_estimate
+    else:
+        blended = live_proj
+
+    if prev_estimate and prev_estimate > 0 and pct >= 5.0:
+        alpha = 0.35 + 0.65 * max(0.0, min(1.0, (pct - 70.0) / 28.0))
+        smoothed = alpha * blended + (1.0 - alpha) * float(prev_estimate)
+    else:
+        smoothed = blended
+
+    return max(current_bytes, int(round(smoothed)))
+
+
 def build_handbrake_command(
     input_path: Path,
     output_path: Path,
@@ -715,6 +1268,7 @@ def build_handbrake_command(
     hb_bin: str,
     *,
     validate_external_files: bool = True,
+    probe_meta: dict[str, Any] | None = None,
 ) -> list[str]:
     """Build a complete HandBrakeCLI command line covering all HandBrake GUI tabs."""
     cmd: list[str] = [hb_bin, "-i", str(input_path), "-o", str(output_path)]
@@ -894,6 +1448,15 @@ def build_handbrake_command(
     elif options.framerate != "same":
         cmd.append("--pfr")
 
+    if (
+        probe_meta is None
+        and validate_external_files
+        and (_has_audio_filters(options) or _has_subtitle_filters(options))
+        and input_path.exists()
+        and input_path.is_file()
+    ):
+        probe_meta = probe_video(input_path)
+
     # ---- Tab 5: Audio ----
     if options.audio_tracks:
         tracks = options.audio_tracks
@@ -933,46 +1496,73 @@ def build_handbrake_command(
         if any(t.name.strip() for t in tracks):
             cmd.extend(["--aname", ",".join(t.name.strip() for t in tracks)])
     else:
-        if options.all_audio_tracks:
-            cmd.append("--all-audio")
-
-        if options.audio_mode == "copy":
-            cmd.extend(["-E", "copy"])
+        selected_audio = resolve_audio_track_selection(options, probe_meta)
+        if selected_audio == [] or options.audio_mode == "none":
+            cmd.extend(["-a", "none"])
         else:
-            audio_defaults = {
-                "aac_128": ("av_aac", "128", "stereo"),
-                "aac_192": ("av_aac", "192", "stereo"),
-                "opus_128": ("opus", "128", "stereo"),
-                "ac3_384": ("ac3", "384", "5point1"),
-            }
-            codec, bitrate, default_mix = audio_defaults[options.audio_mode]
-            mixdown = default_mix if options.audio_mixdown == "auto" else options.audio_mixdown
-            cmd.extend(["-E", codec, "-B", bitrate, "-6", mixdown])
-            if options.audio_samplerate != "auto":
-                cmd.extend(["-R", options.audio_samplerate])
-            if options.audio_gain != 0:
-                cmd.extend(["--gain", f"{options.audio_gain:g}"])
-            if options.audio_drc > 0:
-                cmd.extend(["-D", f"{options.audio_drc:g}"])
+            count = len(selected_audio) if selected_audio is not None else 1
+            if selected_audio is not None:
+                cmd.extend(["-a", ",".join(str(i) for i in selected_audio)])
+            else:
+                keep_langs = [normalize_lang(x) for x in options.audio_keep_langs if x and x.strip()]
+                if keep_langs:
+                    cmd.extend(["--audio-lang-list", ",".join(dict.fromkeys(keep_langs))])
+                if options.all_audio_tracks or keep_langs:
+                    cmd.append("--all-audio")
+
+            if options.audio_mode == "copy":
+                cmd.extend(["-E", ",".join(["copy"] * count)])
+            else:
+                audio_defaults = {
+                    "aac_128": ("av_aac", "128", "stereo"),
+                    "aac_192": ("av_aac", "192", "stereo"),
+                    "opus_128": ("opus", "128", "stereo"),
+                    "ac3_384": ("ac3", "384", "5point1"),
+                }
+                codec, bitrate, default_mix = audio_defaults[options.audio_mode]
+                mixdown = default_mix if options.audio_mixdown == "auto" else options.audio_mixdown
+                cmd.extend(
+                    [
+                        "-E",
+                        ",".join([codec] * count),
+                        "-B",
+                        ",".join([bitrate] * count),
+                        "-6",
+                        ",".join([mixdown] * count),
+                    ]
+                )
+                if options.audio_samplerate != "auto":
+                    cmd.extend(["-R", ",".join([options.audio_samplerate] * count)])
+                if options.audio_gain != 0:
+                    cmd.extend(["--gain", ",".join([f"{options.audio_gain:g}"] * count)])
+                if options.audio_drc > 0:
+                    cmd.extend(["-D", ",".join([f"{options.audio_drc:g}"] * count)])
 
     # ---- Tab 6: Subtitles ----
-    if options.subtitle_mode == "all":
-        cmd.append("--all-subtitles")
-    elif options.subtitle_mode == "scan":
+    selected_subs = resolve_subtitle_track_selection(options, probe_meta)
+    if options.subtitle_mode == "scan":
         cmd.extend(["--subtitle", "scan"])
         if options.subtitle_forced:
             cmd.append("--subtitle-forced")
         if options.subtitle_burned:
             cmd.append("--subtitle-burned")
-    elif options.subtitle_mode == "custom" and options.subtitle_tracks.strip():
-        cmd.extend(["--subtitle", options.subtitle_tracks.strip()])
-        if options.subtitle_burned:
-            if options.subtitle_burn_track:
-                cmd.append(f"--subtitle-burned={options.subtitle_burn_track}")
-            else:
-                cmd.append("--subtitle-burned")
-        if options.subtitle_forced:
-            cmd.append("--subtitle-forced")
+    elif selected_subs is not None:
+        if len(selected_subs) == 0:
+            cmd.extend(["--subtitle", "none"])
+        else:
+            cmd.extend(["--subtitle", ",".join(str(i) for i in selected_subs)])
+            if options.subtitle_burned:
+                if options.subtitle_burn_track:
+                    cmd.append(f"--subtitle-burned={options.subtitle_burn_track}")
+                else:
+                    cmd.append("--subtitle-burned")
+            if options.subtitle_forced:
+                cmd.append("--subtitle-forced")
+    elif options.subtitle_mode == "all":
+        keep_sub_langs = [normalize_lang(x) for x in options.subtitle_keep_langs if x and x.strip()]
+        if keep_sub_langs:
+            cmd.extend(["--subtitle-lang-list", ",".join(dict.fromkeys(keep_sub_langs))])
+        cmd.append("--all-subtitles")
     else:
         cmd.extend(["--subtitle", "none"])
 
@@ -1014,8 +1604,18 @@ def build_ffmpeg_command(
     ffmpeg_bin: str,
     *,
     validate_external_files: bool = True,
+    probe_meta: dict[str, Any] | None = None,
 ) -> list[str]:
     """Build an FFmpeg command line matching EncodeOptions as closely as possible."""
+    if (
+        probe_meta is None
+        and validate_external_files
+        and (_has_audio_filters(options) or _has_subtitle_filters(options))
+        and input_path.exists()
+        and input_path.is_file()
+    ):
+        probe_meta = probe_video(input_path)
+
     cmd: list[str] = [
         ffmpeg_bin,
         "-y",
@@ -1083,6 +1683,8 @@ def build_ffmpeg_command(
         cmd.extend(["-t", options.range_end.strip()])
 
     # Stream mapping
+    selected_audio = resolve_audio_track_selection(options, probe_meta)
+    has_mapped_audio = True
     cmd.extend(["-map", "0:v:0"])
     if options.audio_tracks:
         for t in options.audio_tracks:
@@ -1091,18 +1693,30 @@ def build_ffmpeg_command(
             except ValueError:
                 idx = 0
             cmd.extend(["-map", f"0:a:{idx}?"])
+    elif selected_audio is not None:
+        if len(selected_audio) == 0:
+            cmd.append("-an")
+            has_mapped_audio = False
+        else:
+            for track_num in selected_audio:
+                cmd.extend(["-map", f"0:a:{max(0, track_num - 1)}?"])
     elif options.all_audio_tracks:
         cmd.extend(["-map", "0:a?"])
     else:
         cmd.extend(["-map", "0:a:0?"])
 
-    if options.subtitle_mode == "all":
+    selected_subs = resolve_subtitle_track_selection(options, probe_meta)
+    has_mapped_embedded_subs = False
+    if selected_subs is not None:
+        if len(selected_subs) > 0:
+            for track_num in selected_subs:
+                cmd.extend(["-map", f"0:s:{max(0, track_num - 1)}?"])
+            has_mapped_embedded_subs = True
+        elif not srt_path:
+            cmd.append("-sn")
+    elif options.subtitle_mode == "all":
         cmd.extend(["-map", "0:s?"])
-    elif options.subtitle_mode == "custom" and options.subtitle_tracks.strip():
-        for part in options.subtitle_tracks.split(","):
-            part = part.strip()
-            if part.isdigit():
-                cmd.extend(["-map", f"0:s:{max(0, int(part) - 1)}?"])
+        has_mapped_embedded_subs = True
     elif not srt_path:
         cmd.append("-sn")
 
@@ -1302,7 +1916,7 @@ def build_ffmpeg_command(
                     cmd.extend([f"-filter:a:{out_idx}", f"volume={t.gain:g}dB"])
             if t.name.strip():
                 cmd.extend([f"-metadata:s:a:{out_idx}", f"title={t.name.strip()}"])
-    else:
+    elif has_mapped_audio and options.audio_mode != "none":
         if options.audio_mode == "copy":
             cmd.extend(["-c:a", "copy"])
         else:
@@ -1316,12 +1930,12 @@ def build_ffmpeg_command(
             ch = mix_channels.get(options.audio_mixdown, default_ch)
             cmd.extend(["-c:a", ac, "-b:a", br, "-ac", ch])
             if options.audio_samplerate != "auto":
-                cmd.extend(["-ar", str(int(float(options.audio_samplerate) * 1000))])
+                cmd.extend(["-ar", str(int(options.audio_samplerate if options.audio_samplerate.isdigit() else float(options.audio_samplerate)) * 1000) if "." not in options.audio_samplerate else str(int(float(options.audio_samplerate) * 1000))])
             if options.audio_gain != 0:
                 cmd.extend(["-af", f"volume={options.audio_gain:g}dB"])
 
     # Subtitles codec
-    if options.subtitle_mode in ("all", "custom") or srt_path:
+    if has_mapped_embedded_subs or srt_path:
         if options.container == "mp4":
             cmd.extend(["-c:s", "mov_text"])
         else:
@@ -1341,9 +1955,18 @@ def parse_handbrake_progress(line: str) -> dict[str, Any] | None:
     if not match:
         return None
     percent = min(100.0, max(0.0, float(match.group("percent"))))
+    task_str = match.group("task")
+    is_final_pass = True
+    task_parts = task_str.split("of")
+    if len(task_parts) == 2:
+        try:
+            is_final_pass = int(task_parts[0].strip()) >= int(task_parts[1].strip())
+        except ValueError:
+            pass
     result: dict[str, Any] = {
         "percent": round(percent, 2),
-        "task": match.group("task"),
+        "task": task_str,
+        "is_final_pass": is_final_pass,
     }
     if match.group("fps"):
         result["fps"] = round(float(match.group("fps")), 1)
@@ -1394,10 +2017,21 @@ def parse_ffmpeg_progress_block(block: dict[str, str], duration_sec: float | Non
     except ValueError:
         pass
 
+    total_size = None
+    if block.get("total_size"):
+        try:
+            ts_val = int(block["total_size"])
+            if ts_val >= 0:
+                total_size = ts_val
+        except ValueError:
+            pass
+
     return {
         "percent": round(percent, 2),
         "fps": fps,
         "avg_fps": fps,
         "eta": eta,
         "task": "1 of 1",
+        "is_final_pass": True,
+        "total_size": total_size,
     }

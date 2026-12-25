@@ -21,6 +21,7 @@ from app.handbrake import (
     build_ffmpeg_command,
     build_handbrake_command,
     clear_gpu_probe_caches,
+    estimate_final_size_bytes,
     find_handbrake_cli,
     get_engine_capabilities,
     list_handbrake_presets,
@@ -95,7 +96,21 @@ async def api_presets() -> dict[str, Any]:
 
 @app.post("/api/command-preview")
 async def api_command_preview(payload: CommandPreviewRequest) -> dict[str, Any]:
-    sample_in = Path(payload.sample_file or "beispiel.mkv")
+    raw_sample = payload.sample_file or "beispiel.mkv"
+    sample_in = Path(raw_sample)
+    probe_meta: dict[str, Any] | None = None
+    estimated_size: int | None = None
+    try:
+        resolved_sample = resolve_safe_path(raw_sample)
+        if resolved_sample.exists() and resolved_sample.is_file():
+            sample_in = resolved_sample
+            probe_meta = await asyncio.to_thread(probe_video, resolved_sample)
+            estimated_size = estimate_final_size_bytes(
+                resolved_sample.stat().st_size, payload.options, probe_meta
+            )
+    except PermissionError:
+        pass
+
     suffix = payload.options.filename_suffix.strip() or "_compressed"
     sample_out = sample_in.with_name(f"{sample_in.stem}{suffix}.{payload.options.container}")
     try:
@@ -110,18 +125,29 @@ async def api_command_preview(payload: CommandPreviewRequest) -> dict[str, Any]:
     if engine == "handbrake":
         hb_bin = find_handbrake_cli() or "HandBrakeCLI"
         cmd = build_handbrake_command(
-            sample_in, sample_out, payload.options, hb_bin, validate_external_files=False
+            sample_in,
+            sample_out,
+            payload.options,
+            hb_bin,
+            validate_external_files=False,
+            probe_meta=probe_meta,
         )
     else:
         ff_bin = find_ffmpeg() or "ffmpeg"
         cmd = build_ffmpeg_command(
-            sample_in, sample_out, payload.options, ff_bin, validate_external_files=False
+            sample_in,
+            sample_out,
+            payload.options,
+            ff_bin,
+            validate_external_files=False,
+            probe_meta=probe_meta,
         )
 
     return {
         "engine": engine,
         "command": shlex.join(cmd),
         "args": cmd,
+        "estimated_output_size": estimated_size,
     }
 
 
